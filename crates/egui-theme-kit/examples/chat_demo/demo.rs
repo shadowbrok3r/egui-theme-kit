@@ -67,9 +67,11 @@ struct DemoSession {
     unread: u32,
     pinned: bool,
     today: bool,
+    /// Nesting under the session above it.
+    depth: u8,
 }
 
-const SESSIONS: [DemoSession; 6] = [
+const SESSIONS: [DemoSession; 8] = [
     DemoSession {
         key: 1,
         id: "bench-07/t-131",
@@ -80,6 +82,31 @@ const SESSIONS: [DemoSession; 6] = [
         unread: 0,
         pinned: false,
         today: true,
+        depth: 0,
+    },
+    DemoSession {
+        key: 101,
+        id: "bench-07/t-132",
+        title: "Halley \u{b7} Bisect the scroll regression",
+        subtitle: "sub-agent \u{b7} BENCH-07",
+        status: SessionStatus::Working,
+        minutes_ago: 0,
+        unread: 0,
+        pinned: false,
+        today: true,
+        depth: 1,
+    },
+    DemoSession {
+        key: 102,
+        id: "bench-07/t-133",
+        title: "Noether \u{b7} Read the CI logs",
+        subtitle: "sub-agent \u{b7} BENCH-07",
+        status: SessionStatus::Idle,
+        minutes_ago: 3,
+        unread: 0,
+        pinned: false,
+        today: true,
+        depth: 1,
     },
     DemoSession {
         key: 2,
@@ -91,6 +118,7 @@ const SESSIONS: [DemoSession; 6] = [
         unread: 0,
         pinned: true,
         today: true,
+        depth: 0,
     },
     DemoSession {
         key: 3,
@@ -102,6 +130,7 @@ const SESSIONS: [DemoSession; 6] = [
         unread: 2,
         pinned: false,
         today: true,
+        depth: 0,
     },
     DemoSession {
         key: 4,
@@ -113,6 +142,7 @@ const SESSIONS: [DemoSession; 6] = [
         unread: 1,
         pinned: false,
         today: true,
+        depth: 0,
     },
     DemoSession {
         key: 5,
@@ -124,6 +154,7 @@ const SESSIONS: [DemoSession; 6] = [
         unread: 0,
         pinned: false,
         today: false,
+        depth: 0,
     },
     DemoSession {
         key: 6,
@@ -135,6 +166,7 @@ const SESSIONS: [DemoSession; 6] = [
         unread: 0,
         pinned: false,
         today: false,
+        depth: 0,
     },
 ];
 
@@ -862,6 +894,7 @@ impl ChatDemo {
                 .status(s.status)
                 .updated(UnixMs(self.now.0 - s.minutes_ago * MINUTE))
                 .unread(s.unread)
+                .depth(s.depth)
         };
         let pinned: Vec<_> = SESSIONS.iter().filter(|s| s.pinned).map(row).collect();
         let today: Vec<_> = SESSIONS
@@ -897,6 +930,7 @@ impl ChatDemo {
             },
         ];
         let action = SessionList::new("chat_demo.sessions", &sections)
+            .child_noun("sub-agent", "sub-agents")
             .pinned(&pinned)
             .selected(Some(&self.selected))
             .search(&mut self.search)

@@ -7,6 +7,7 @@ mod parts;
 mod row;
 mod sessions;
 mod title_card;
+pub mod tree;
 
 #[cfg(test)]
 mod tests;
@@ -16,7 +17,7 @@ use std::hash::Hash;
 use egui::{AsIdSalt, IdSalt};
 
 pub use layout::BarLayout;
-pub use row::SessionItem;
+pub use row::{Fold, SessionItem, SessionItemResponse};
 pub use sessions::{
     MenuEntry, MenuEntryState, NewSession, NewSessionButton, RowKind, RowMenuState, SessionList,
     SessionListAction, SessionRow, SessionSection,
