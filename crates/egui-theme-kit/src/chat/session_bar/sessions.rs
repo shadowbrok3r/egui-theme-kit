@@ -4,7 +4,8 @@ use std::hash::Hash;
 
 use egui::{AsIdSalt, Id, IdSalt, Ui};
 
-use super::row::SessionItem;
+use super::row::{Fold, SessionItem};
+use super::tree::{self, TreeGuide};
 use crate::chat::icons::ChatIcons;
 use crate::chat::types::{ClockFormat, CowStr, SessionStatus, TimeFormat, Tone, UnixMs};
 use crate::controls::{
@@ -43,6 +44,8 @@ pub struct SessionRow<'a, K> {
     pub updated: Option<UnixMs>,
     pub unread: u32,
     pub kind: RowKind,
+    /// Nesting level under the row above; rows are listed parent before children.
+    pub depth: u8,
 }
 
 impl<'a, K> SessionRow<'a, K> {
@@ -55,6 +58,7 @@ impl<'a, K> SessionRow<'a, K> {
             updated: None,
             unread: 0,
             kind: RowKind::Normal,
+            depth: 0,
         }
     }
 
@@ -80,6 +84,12 @@ impl<'a, K> SessionRow<'a, K> {
 
     pub fn kind(mut self, kind: RowKind) -> Self {
         self.kind = kind;
+        self
+    }
+
+    /// Nests the row `depth` levels under the nearest shallower row above it.
+    pub fn depth(mut self, depth: u8) -> Self {
+        self.depth = depth;
         self
     }
 }
@@ -142,6 +152,7 @@ pub struct SessionList<'a, K, M> {
     mention_entry: bool,
     time_format: Option<&'a dyn TimeFormat>,
     now: Option<UnixMs>,
+    child_noun: (&'a str, &'a str),
 }
 
 /// What every row of one list draws with.
@@ -154,6 +165,15 @@ struct RowCtx<'a, K, M> {
     mention_entry: bool,
     format: &'a dyn TimeFormat,
     now: Option<UnixMs>,
+    child_noun: (&'a str, &'a str),
+}
+
+/// One row as drawn: its tree connector and fold chip, if any.
+struct Shown<'r, 'a, K> {
+    row: &'r SessionRow<'a, K>,
+    index: usize,
+    guide: Option<TreeGuide>,
+    fold: Option<(u32, bool)>,
 }
 
 impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
@@ -170,6 +190,7 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
             mention_entry: false,
             time_format: None,
             now: None,
+            child_noun: ("child", "children"),
         }
     }
 
@@ -219,6 +240,12 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
         self
     }
 
+    /// Singular and plural names of a nested row, read out by fold chips.
+    pub fn child_noun(mut self, singular: &'a str, plural: &'a str) -> Self {
+        self.child_noun = (singular, plural);
+        self
+    }
+
     pub fn show(self, ui: &mut Ui) -> Option<SessionListAction<K, M>> {
         let Self {
             id_salt,
@@ -232,6 +259,7 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
             mention_entry,
             time_format,
             now,
+            child_noun,
         } = self;
         let id = ui.make_persistent_id(id_salt);
         let fallback = ClockFormat::default();
@@ -244,6 +272,7 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
             mention_entry,
             format: time_format.unwrap_or(&fallback),
             now: now.or_else(UnixMs::now),
+            child_noun,
         };
         let query = match search {
             Some(query) if !icon_only => {
@@ -255,23 +284,32 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
             None => String::new(),
         };
         let mut action = None;
-        let shown = |r: &&SessionRow<'a, K>| row_matches(&query, &r.title, &r.subtitle);
-        for row in pinned.iter().filter(shown) {
-            action = action.or(row_ui(ui, &c, row));
+        for row in pinned
+            .iter()
+            .filter(|r| row_matches(&query, &r.title, &r.subtitle))
+        {
+            let shown = Shown {
+                row,
+                index: 0,
+                guide: None,
+                fold: None,
+            };
+            action = action.or(row_ui(ui, &c, &shown));
         }
         for (i, section) in sections.iter().enumerate() {
-            let rows: Vec<&SessionRow<'a, K>> = section.rows.iter().filter(shown).collect();
+            let rows = visible_rows(ui, &c, section.rows, &query);
             if rows.is_empty() && !query.is_empty() {
                 continue;
             }
             if icon_only {
                 hairline(ui);
-                for row in rows {
+                for row in rows.iter().filter(|r| r.guide.is_none_or(|g| g.depth == 0)) {
                     action = action.or(row_ui(ui, &c, row));
                 }
                 continue;
             }
-            let count = rows.len().to_string();
+            let roots = rows.iter().filter(|r| r.guide.is_none_or(|g| g.depth == 0));
+            let count = roots.count().to_string();
             let forced = (!query.is_empty()).then_some(true);
             let picked = Section::new(("section", i), &section.title)
                 .id(id.with(("section", i)))
@@ -281,7 +319,7 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
                 .show(ui, |ui| {
                     let mut picked = None;
                     for row in rows {
-                        picked = picked.or(row_ui(ui, &c, row));
+                        picked = picked.or(row_ui(ui, &c, &row));
                     }
                     picked
                 })
@@ -297,12 +335,79 @@ pub(super) fn row_id(list: Id, key: &impl Hash) -> Id {
     list.with(("row", egui::util::hash(key)))
 }
 
+/// Id under which the row keyed `key` stores whether its children show.
+pub(super) fn fold_id(list: Id, key: &impl Hash) -> Id {
+    row_id(list, key).with("open")
+}
+
+/// Rows matching `query` or holding a matching descendant, minus children of folded rows.
+fn visible_rows<'r, 'a, K: Hash + PartialEq, M>(
+    ui: &Ui,
+    c: &RowCtx<'_, K, M>,
+    rows: &'r [SessionRow<'a, K>],
+    query: &str,
+) -> Vec<Shown<'r, 'a, K>> {
+    let depths = tree::normalize(&rows.iter().map(|r| r.depth).collect::<Vec<_>>());
+    let ends = tree::subtree_ends(&depths);
+    let matched: Vec<bool> = rows
+        .iter()
+        .map(|r| row_matches(query, &r.title, &r.subtitle))
+        .collect();
+    let keep: Vec<bool> = (0..rows.len())
+        .map(|i| matched[i..ends[i]].iter().any(|&m| m))
+        .collect();
+    let lively = |r: &SessionRow<'_, K>| {
+        c.selected.is_some_and(|k| *k == r.key)
+            || matches!(r.status, SessionStatus::Working | SessionStatus::Waiting)
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < rows.len() {
+        if !keep[i] {
+            i = ends[i];
+            continue;
+        }
+        let row = &rows[i];
+        let children = (i + 1..ends[i])
+            .filter(|&j| depths[j] == depths[i] + 1 && keep[j])
+            .count() as u32;
+        let open = children > 0
+            && (!query.is_empty()
+                || ui
+                    .data(|d| d.get_temp::<bool>(fold_id(c.id, &row.key)))
+                    .unwrap_or_else(|| rows[i + 1..ends[i]].iter().any(lively)));
+        out.push(Shown {
+            row,
+            index: i,
+            guide: None,
+            fold: (children > 0).then_some((children, open)),
+        });
+        i = if open || children == 0 {
+            i + 1
+        } else {
+            ends[i]
+        };
+    }
+    let nested = depths.iter().any(|&d| d > 0);
+    if nested {
+        let shown_depths: Vec<u8> = out.iter().map(|s| depths[s.index]).collect();
+        for (s, g) in out
+            .iter_mut()
+            .zip(tree::guides(&tree::normalize(&shown_depths)))
+        {
+            s.guide = Some(g);
+        }
+    }
+    out
+}
+
 /// One row and its context menu.
 fn row_ui<K: Clone + Hash + PartialEq, M: Clone>(
     ui: &mut Ui,
     c: &RowCtx<'_, K, M>,
-    row: &SessionRow<'_, K>,
+    shown: &Shown<'_, '_, K>,
 ) -> Option<SessionListAction<K, M>> {
+    let row = shown.row;
     let time = row.updated.map(|at| c.format.label(at, c.now));
     let mut item = SessionItem::new(&row.title)
         .subtitle(&row.subtitle)
@@ -317,7 +422,23 @@ fn row_ui<K: Clone + Hash + PartialEq, M: Clone>(
     if let Some((text, tone)) = row.kind.badge() {
         item = item.badge(text, tone);
     }
-    let response = item.show(ui);
+    if let Some(guide) = shown.guide {
+        item = item.tree(guide);
+    }
+    if let Some((count, open)) = shown.fold {
+        item = item.fold(Fold {
+            count,
+            open,
+            noun: c.child_noun,
+        });
+    }
+    let parts = item.show_parts(ui);
+    if let (Some(fold), Some((_, open))) = (&parts.fold, shown.fold)
+        && fold.clicked()
+    {
+        ui.data_mut(|d| d.insert_temp(fold_id(c.id, &row.key), !open));
+    }
+    let response = parts.row;
     let mut action = response
         .clicked()
         .then(|| SessionListAction::Open(row.key.clone()));

@@ -8,6 +8,7 @@ use egui::{
 use super::layout::{badge_total, fit_count, nav_steps, nav_text, title_span};
 use super::sessions::{row_id, row_matches};
 use super::title_card::{owner_of, start_rename};
+use super::tree::TreeGuide;
 use super::*;
 use crate::chat::types::{ClockFormat, CowStr, MessageNav, NavStep, SessionStatus, Tone, UnixMs};
 use crate::controls::icons;
@@ -944,4 +945,152 @@ fn the_more_button_paints_three_dots() {
         .filter(|s| matches!(s, Shape::Circle(c) if rect.contains(c.center)))
         .count();
     assert_eq!(dots, 3);
+}
+
+fn tree_rows(child: SessionStatus) -> Vec<SessionRow<'static, u32>> {
+    vec![
+        SessionRow::new(1, "Plan the release"),
+        SessionRow::new(2, "Audit the changelog")
+            .depth(1)
+            .status(child),
+        SessionRow::new(3, "Check the tags").depth(2),
+        SessionRow::new(4, "Draft the notes").depth(1),
+        SessionRow::new(5, "Port the composer"),
+    ]
+}
+
+/// Draws `rows` as one section and returns every painted shape.
+fn tree_frame(
+    ctx: &Context,
+    rows: &[SessionRow<'static, u32>],
+    query: &mut String,
+    events: Vec<Event>,
+) -> Vec<Shape> {
+    tree_frame_id(ctx, rows, query, events).0
+}
+
+/// [`tree_frame`], also returning the list's id.
+fn tree_frame_id(
+    ctx: &Context,
+    rows: &[SessionRow<'static, u32>],
+    query: &mut String,
+    events: Vec<Event>,
+) -> (Vec<Shape>, Id) {
+    let sections = [SessionSection {
+        title: "Today".into(),
+        rows,
+        collapsed_by_default: false,
+    }];
+    let mut id = Id::NULL;
+    let shapes = frame_shapes(ctx, 400.0, events, |ui| {
+        id = list_id(ui);
+        let _ = SessionList::<u32, u8>::new("list", &sections)
+            .search(query)
+            .child_noun("sub-agent", "sub-agents")
+            .show(ui);
+    });
+    (shapes, id)
+}
+
+fn line_count(shapes: &[Shape]) -> usize {
+    shapes
+        .iter()
+        .filter(|s| matches!(s, Shape::LineSegment { .. }))
+        .count()
+}
+
+#[test]
+fn a_folded_parent_shows_its_child_count_and_its_chip_opens_the_tree() {
+    let ctx = context();
+    let rows = tree_rows(SessionStatus::Idle);
+    let mut query = String::new();
+    let mut shapes = Vec::new();
+    let mut list = Id::NULL;
+    for _ in 0..2 {
+        (shapes, list) = tree_frame_id(&ctx, &rows, &mut query, Vec::new());
+    }
+    let texts = shape_texts(&shapes);
+    assert!(has(&texts, "Plan the release") && has(&texts, "Port the composer"));
+    assert!(!has(&texts, "Audit the changelog"), "children start folded");
+    assert!(has(&texts, "2"), "the chip counts direct children");
+    let closed_lines = line_count(&shapes);
+
+    let chip = ctx
+        .read_response(row_id(list, &1_u32).with("fold"))
+        .map(|r| r.rect)
+        .expect("the fold chip was drawn");
+    for events in [
+        vec![
+            Event::PointerMoved(chip.center()),
+            press(chip.center(), true),
+        ],
+        vec![press(chip.center(), false)],
+    ] {
+        tree_frame(&ctx, &rows, &mut query, events);
+    }
+    let shapes = tree_frame(&ctx, &rows, &mut query, Vec::new());
+    let texts = shape_texts(&shapes);
+    for title in ["Audit the changelog", "Draft the notes"] {
+        assert!(has(&texts, title), "{title:?} missing once open");
+        assert!(
+            rect_of(&texts, title).left() > rect_of(&texts, "Plan the release").left() + 10.0,
+            "{title:?} is indented under its parent"
+        );
+    }
+    assert!(
+        !has(&texts, "Check the tags"),
+        "a folded child keeps its own children hidden"
+    );
+    assert!(
+        line_count(&shapes) >= closed_lines + 4,
+        "connectors are drawn"
+    );
+}
+
+#[test]
+fn a_working_child_opens_its_parent_by_default() {
+    let ctx = context();
+    let rows = tree_rows(SessionStatus::Working);
+    let mut query = String::new();
+    let mut shapes = Vec::new();
+    for _ in 0..2 {
+        shapes = tree_frame(&ctx, &rows, &mut query, Vec::new());
+    }
+    let texts = shape_texts(&shapes);
+    assert!(has(&texts, "Audit the changelog") && has(&texts, "Draft the notes"));
+}
+
+#[test]
+fn a_search_hit_on_a_child_keeps_its_ancestors_and_drops_the_rest() {
+    let ctx = context();
+    let rows = tree_rows(SessionStatus::Idle);
+    let mut query = "tags".to_owned();
+    let mut shapes = Vec::new();
+    for _ in 0..2 {
+        shapes = tree_frame(&ctx, &rows, &mut query, Vec::new());
+    }
+    let texts = shape_texts(&shapes);
+    for title in ["Plan the release", "Audit the changelog", "Check the tags"] {
+        assert!(has(&texts, title), "{title:?} missing");
+    }
+    for title in ["Draft the notes", "Port the composer"] {
+        assert!(!has(&texts, title), "{title:?} shown");
+    }
+}
+
+#[test]
+fn the_fold_chip_reads_its_action_and_noun() {
+    let fold = Fold {
+        count: 1,
+        open: false,
+        noun: ("sub-agent", "sub-agents"),
+    };
+    assert_eq!(fold.label(), "Show 1 sub-agent");
+    let fold = Fold {
+        count: 3,
+        open: true,
+        ..fold
+    };
+    assert_eq!(fold.label(), "Hide 3 sub-agents");
+    assert!(TreeGuide::default().rails == 0);
 }
