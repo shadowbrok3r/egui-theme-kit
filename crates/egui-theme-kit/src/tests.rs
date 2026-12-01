@@ -176,6 +176,8 @@ fn dock_chrome_builds_from_the_tokens_for_every_preset_and_density() {
 #[cfg(feature = "tiles")]
 #[test]
 fn tiles_chrome_builds_from_the_tokens_for_every_preset_and_density() {
+    /// Padding above and below the tabs of a tiles tab bar.
+    const TAB_BAR_PAD_Y: f32 = 4.0;
     let ctx = context();
     for preset in MATCHABLE_PRESETS {
         apply_preset(&ctx, preset);
@@ -184,9 +186,8 @@ fn tiles_chrome_builds_from_the_tokens_for_every_preset_and_density() {
             let tiles = super::tiles_style(&ctx);
             let t = Tokens::get(&ctx);
             let m = Metrics::for_density(density);
-            let pad = (tiles.tab_bar_h - m.control_h) * 0.5;
-            assert!(pad > 0.0, "{} at {density:?}", preset.as_str());
-            assert_eq!(tiles.tab_bar_h - 2.0 * pad, m.control_h);
+            let tabs = tiles.tab_bar_h - 2.0 * TAB_BAR_PAD_Y;
+            assert_eq!(tabs, m.control_h, "{} at {density:?}", preset.as_str());
             assert_eq!(
                 tiles.drop_fill,
                 t.primary.gamma_multiply(0.22),
