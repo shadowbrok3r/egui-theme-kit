@@ -58,14 +58,21 @@ impl PaneHost<&'static str> for Host {
     }
 }
 
-/// Rect shapes painted in one frame.
-struct Painted(Vec<RectShape>);
+/// Shapes painted in one frame, in paint order.
+struct Painted(Vec<Shape>);
 
 impl Painted {
+    /// Rect shapes, in paint order.
+    fn rects(&self) -> impl Iterator<Item = &RectShape> {
+        self.0.iter().filter_map(|shape| match shape {
+            Shape::Rect(rect) => Some(rect),
+            _ => None,
+        })
+    }
+
     /// Rects filled with `fill`.
     fn fills(&self, fill: Color32) -> Vec<Rect> {
-        self.0
-            .iter()
+        self.rects()
             .filter(|r| r.fill == fill)
             .map(|r| r.rect)
             .collect()
@@ -73,11 +80,33 @@ impl Painted {
 
     /// Whether `rect` was outlined with `stroke`.
     fn outlines(&self, rect: Rect, stroke: Stroke) -> bool {
-        self.0.iter().any(|r| r.rect == rect && r.stroke == stroke)
+        self.rects().any(|r| r.rect == rect && r.stroke == stroke)
+    }
+
+    /// Paint position of the first `rect` filled with `fill`.
+    fn filled_at(&self, rect: Rect, fill: Color32) -> Option<usize> {
+        self.0
+            .iter()
+            .position(|shape| matches!(shape, Shape::Rect(r) if r.rect == rect && r.fill == fill))
+    }
+
+    /// Paint position of the last text drawn inside `rect`.
+    fn last_text_in(&self, rect: Rect) -> Option<usize> {
+        self.0.iter().rposition(
+            |shape| matches!(shape, Shape::Text(t) if rect.contains_rect(t.visual_bounding_rect())),
+        )
     }
 }
 
-/// Runs one frame of `f` in a central panel and returns the rects it painted.
+/// Appends `shape` to `out`, unpacking nested lists in paint order.
+fn flatten(shape: Shape, out: &mut Vec<Shape>) {
+    match shape {
+        Shape::Vec(nested) => nested.into_iter().for_each(|shape| flatten(shape, out)),
+        shape => out.push(shape),
+    }
+}
+
+/// Runs one frame of `f` in a central panel and returns what it painted.
 fn paint(ctx: &Context, events: Vec<Event>, mut f: impl FnMut(&mut Ui)) -> Painted {
     let input = RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
@@ -87,27 +116,19 @@ fn paint(ctx: &Context, events: Vec<Event>, mut f: impl FnMut(&mut Ui)) -> Paint
     let mut output = ctx.run_ui(input, |ui| {
         CentralPanel::default().show(ui, |ui| f(ui));
     });
-    let mut shapes: Vec<Shape> = std::mem::take(&mut output.shapes)
-        .into_iter()
-        .map(|clipped| clipped.shape)
-        .collect();
-    output.drop_without_applying_deltas();
-    let mut rects = Vec::new();
-    while let Some(shape) = shapes.pop() {
-        match shape {
-            Shape::Rect(rect) => rects.push(rect),
-            Shape::Vec(nested) => shapes.extend(nested),
-            _ => {}
-        }
+    let mut shapes = Vec::new();
+    for clipped in std::mem::take(&mut output.shapes) {
+        flatten(clipped.shape, &mut shapes);
     }
-    Painted(rects)
+    output.drop_without_applying_deltas();
+    Painted(shapes)
 }
 
 fn frame(ctx: &Context, events: Vec<Event>, f: impl FnMut(&mut Ui)) {
     paint(ctx, events, f);
 }
 
-/// One frame of `tree` drawn through `host` with `options`; returns the rects it painted.
+/// One frame of `tree` drawn through `host` with `options`; returns what it painted.
 fn paint_tree(
     ctx: &Context,
     tree: &mut Tree<&'static str>,
@@ -1130,32 +1151,58 @@ fn a_detached_pane_gives_a_lone_root_no_chrome_and_no_drag() {
 
 #[test]
 fn a_kit_pane_drag_covers_the_dragged_pane_until_it_ends() {
-    let ctx = Context::default();
-    let (mut tree, a, b) = pair("dragged_cover");
-    let mut host = Host::default();
-    let options = TilesOptions::default();
-    let cover = TilesStyle::from_ctx(&ctx).dragged_cover;
-    let ra = laid_out(&ctx, &mut tree, a);
-    let over = tree.tiles.rect(b).unwrap().center();
-    let start = ra.center();
-    host.action = Some((a, PaneAction::DragStarted));
-    let events = vec![Event::PointerMoved(start), press(start, true)];
-    paint_tree(&ctx, &mut tree, &mut host, &options, events);
-    host.action = None;
-    let events = vec![Event::PointerMoved(over)];
-    let dragging = paint_tree(&ctx, &mut tree, &mut host, &options, events);
-    assert_eq!(
-        dragging.fills(cover),
-        vec![ra],
-        "the dragged pane is covered"
-    );
-    let events = vec![press(over, false)];
-    paint_tree(&ctx, &mut tree, &mut host, &options, events);
-    let after = paint_tree(&ctx, &mut tree, &mut host, &options, vec![]);
-    assert!(
-        after.fills(cover).is_empty(),
-        "the cover ends with the drag"
-    );
+    for cards in [false, true] {
+        let ctx = Context::default();
+        let (name, style) = if cards {
+            ("cards", TilesStyle::cards(&ctx))
+        } else {
+            ("flat", TilesStyle::from_ctx(&ctx))
+        };
+        let options = TilesOptions {
+            style: Some(style),
+            ..TilesOptions::default()
+        };
+        let (mut tree, a, b) = pair("dragged_cover");
+        let mut host = Host::default();
+        let ra = laid_out(&ctx, &mut tree, a);
+        let over = tree.tiles.rect(b).unwrap().center();
+        let start = ra.center();
+        host.action = Some((a, PaneAction::DragStarted));
+        let events = vec![Event::PointerMoved(start), press(start, true)];
+        paint_tree(&ctx, &mut tree, &mut host, &options, events);
+        host.action = None;
+        let events = vec![Event::PointerMoved(over)];
+        let dragging = paint_tree(&ctx, &mut tree, &mut host, &options, events);
+        assert_eq!(
+            dragging.fills(style.dragged_cover),
+            vec![ra],
+            "{name}: the dragged pane is covered"
+        );
+        let cover = dragging.filled_at(ra, style.dragged_cover).unwrap();
+        let label = dragging
+            .last_text_in(ra)
+            .expect("the dragged pane draws its label");
+        assert!(
+            label < cover,
+            "{name}: the cover lies over the pane's label: label {label}, cover {cover}"
+        );
+        if cards {
+            let card = dragging
+                .filled_at(ra, style.pane_fill)
+                .expect("the dragged pane is a card");
+            assert!(
+                card < cover,
+                "{name}: the cover lies over the card: card {card}, cover {cover}"
+            );
+        }
+        let events = vec![press(over, false)];
+        paint_tree(&ctx, &mut tree, &mut host, &options, events);
+        let after = paint_tree(&ctx, &mut tree, &mut host, &options, vec![]);
+        assert!(
+            after.fills(style.dragged_cover).is_empty(),
+            "{name}: the cover ends with the drag"
+        );
+    }
 }
 
 #[test]
