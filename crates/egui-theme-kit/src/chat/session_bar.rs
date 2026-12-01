@@ -19,8 +19,8 @@ use egui::{AsIdSalt, IdSalt, Rect};
 pub use layout::BarLayout;
 pub use row::{Fold, SessionItem, SessionItemResponse};
 pub use sessions::{
-    MenuEntry, MenuEntryState, NewSession, NewSessionButton, RowKind, RowMenuState, SessionDrag,
-    SessionList, SessionListAction, SessionRow, SessionSection,
+    MenuEntry, MenuEntryState, NewSession, NewSessionButton, RowDraggable, RowKind, RowMenuState,
+    SessionDrag, SessionList, SessionListAction, SessionRow, SessionSection,
 };
 
 use super::transcript::DetailLevel;
@@ -271,7 +271,7 @@ pub struct SessionBarResponse<K, V = ()> {
     pub action: Option<SessionBarAction<K, V>>,
     /// A drag began on the background this frame: pressed outside every control and moved past the click distance; only with [`SessionBar::drag_handle`].
     pub drag_started: bool,
-    /// The background was clicked outside every control; only with [`SessionBar::drag_handle`].
+    /// The background was clicked without moving, away from every control and its near-miss margin; only with [`SessionBar::drag_handle`].
     pub clicked: bool,
     /// The card's rect, without the error callout.
     pub rect: Rect,

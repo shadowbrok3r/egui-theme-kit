@@ -59,7 +59,7 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
         let (mut action, rect, background) = if self.drag_handle {
             let scope = UiBuilder::new()
                 .scope_id(id.with("drag"))
-                .sense(Sense::CLICK | Sense::DRAG);
+                .sense(Sense::DRAG);
             let inner = ui.scope_builder(scope, |ui| self.card(ui, id, layout, &mut hot));
             let (action, rect) = inner.inner;
             (action, rect, Some(inner.response))
@@ -109,8 +109,9 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
     ) -> Option<SessionBarAction<K, V>> {
         let (_, m) = kit(ui);
         let chrome = self.has_chrome();
-        let widths = self.row_widths(ui, layout);
+        let mut widths = self.row_widths(ui, layout);
         let plan = if chrome {
+            widths.status_label = self.held_status(ui, id, widths.status_label);
             row_plan(
                 layout,
                 ui.available_width(),
@@ -237,6 +238,21 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
             close: if self.close.is_some() { side } else { 0.0 },
             more_always: layout.folds() && (!self.chips.is_empty() || self.renamable),
         }
+    }
+
+    /// `width` raised to the widest this card reserved for its status since its session or status font last changed.
+    pub(super) fn held_status(&self, ui: &Ui, id: Id, width: f32) -> f32 {
+        let font = TextStyle::Small.resolve(ui.style());
+        let owner = owner_of(self.session, &self.title);
+        let ppp = ui.ctx().pixels_per_point().to_bits();
+        let key = egui::util::hash((owner, font, ppp));
+        let slot = id.with(("status_width", self.status));
+        let held = ui
+            .data(|d| d.get_temp::<(u64, f32)>(slot))
+            .filter(|(k, _)| *k == key)
+            .map_or(width, |(_, w)| w.max(width));
+        ui.data_mut(|d| d.insert_temp(slot, (key, held)));
+        held
     }
 
     /// The subtitle row's text: the subtitle, led by the status label when [`SessionBar::status_in_subtitle`] applies.
@@ -684,21 +700,23 @@ fn buttons_rtl<K: Clone, V>(
     action
 }
 
-/// Reports a drag that began on the card's background outside `hot`, once per press, and a click there.
+/// Reports a drag that began on the card's background outside `hot`, once per press, and a still click there clear of every control.
 fn background_use(ui: &Ui, id: Id, background: &Response, hot: &[Rect]) -> (bool, bool) {
-    let on_control = |p: Option<Pos2>| p.is_some_and(|p| hot.iter().any(|r| r.contains(p)));
+    let radius = ui.style().interaction.interact_radius;
+    let on = |p: Option<Pos2>, margin: f32| {
+        p.is_some_and(|p| hot.iter().any(|r| r.expand(margin).contains(p)))
+    };
     let max_click = ui.ctx().options(|o| o.input_options.max_click_dist);
-    let (origin, moved, hover) = ui.input(|i| {
-        let moved = i
-            .pointer
-            .total_drag_delta()
-            .is_some_and(|d| d.length() > max_click);
-        (i.pointer.press_origin(), moved, i.pointer.hover_pos())
+    let (origin, moved, hover, click) = ui.input(|i| {
+        let p = &i.pointer;
+        let moved = p.total_drag_delta().is_some_and(|d| d.length() > max_click);
+        let click = p.button_clicked(PointerButton::Primary);
+        (p.press_origin(), moved, p.hover_pos(), click)
     });
     let sent_id = id.with("drag_sent");
     let dragging = background.dragged_by(PointerButton::Primary);
     let sent = dragging && ui.data(|d| d.get_temp::<bool>(sent_id)).unwrap_or(false);
-    let started = dragging && !sent && moved && !on_control(origin);
+    let started = dragging && !sent && moved && !on(origin, 0.0);
     if started {
         ui.data_mut(|d| d.insert_temp(sent_id, true));
     } else if !dragging {
@@ -706,25 +724,49 @@ fn background_use(ui: &Ui, id: Id, background: &Response, hot: &[Rect]) -> (bool
     }
     if sent || started {
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-    } else if background.hovered() && !on_control(hover) {
+    } else if background.hovered() && !on(hover, radius) {
         ui.ctx().set_cursor_icon(CursorIcon::Grab);
     }
-    let clicked = background.clicked() && !on_control(background.interact_pointer_pos());
+    let clicked =
+        click && background.drag_stopped() && !on(background.interact_pointer_pos(), radius);
     (started, clicked)
 }
 
-/// Width of `label` in the status font, at least as wide as with every digit a zero.
+/// Width of `label` in the status font, at least as wide as [`held_digits`] makes it with the font's widest digit.
 pub(super) fn reserved_width(ui: &Ui, label: &str) -> f32 {
     let font = TextStyle::Small.resolve(ui.style());
-    let actual = text_galley(ui, label, font.clone()).size().x;
+    let width = |text: &str| text_galley(ui, text, font.clone()).size().x;
+    let actual = width(label);
     if !label.chars().any(|c| c.is_ascii_digit()) {
         return actual;
     }
-    let zeroed: String = label
-        .chars()
-        .map(|c| if c.is_ascii_digit() { '0' } else { c })
-        .collect();
-    actual.max(text_galley(ui, &zeroed, font).size().x)
+    let widest = ('0'..='9')
+        .map(|d| (width(&d.to_string()), d))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or('0', |(_, d)| d);
+    actual.max(width(&held_digits(label, widest)))
+}
+
+/// `label` with every digit turned to `digit` and every run of digits at least two long.
+pub(super) fn held_digits(label: &str, digit: char) -> String {
+    let mut out = String::with_capacity(label.len() + 2);
+    let mut run = 0;
+    for c in label.chars() {
+        if c.is_ascii_digit() {
+            out.push(digit);
+            run += 1;
+            continue;
+        }
+        if run == 1 {
+            out.push(digit);
+        }
+        run = 0;
+        out.push(c);
+    }
+    if run == 1 {
+        out.push(digit);
+    }
+    out
 }
 
 fn rename_id(id: Id) -> Id {

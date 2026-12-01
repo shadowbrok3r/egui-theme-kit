@@ -131,6 +131,9 @@ pub enum MenuEntryState {
 /// Decides per row how each [`MenuEntry`] appears.
 pub type RowMenuState<'a, K, M> = &'a dyn Fn(&K, &M) -> MenuEntryState;
 
+/// Decides per row whether a [`SessionList::draggable`] list lets it be dragged.
+pub type RowDraggable<'a, K> = &'a dyn Fn(&K) -> bool;
+
 /// What the user did in the session list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionListAction<K, M> {
@@ -167,6 +170,7 @@ pub struct SessionList<'a, K, M> {
     now: Option<UnixMs>,
     child_noun: (&'a str, &'a str),
     drag: Option<DragPayload<K>>,
+    row_draggable: Option<RowDraggable<'a, K>>,
 }
 
 /// What every row of one list draws with.
@@ -182,6 +186,7 @@ struct RowCtx<'a, K, M> {
     now: Option<UnixMs>,
     child_noun: (&'a str, &'a str),
     drag: Option<DragPayload<K>>,
+    row_draggable: Option<RowDraggable<'a, K>>,
 }
 
 /// Sets `key`'s [`SessionDrag`] as the drag-and-drop payload.
@@ -214,6 +219,7 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
             now: None,
             child_noun: ("child", "children"),
             drag: None,
+            row_draggable: None,
         }
     }
 
@@ -239,6 +245,12 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
         K: Send + Sync + 'static,
     {
         self.drag = on.then_some(set_payload::<K> as DragPayload<K>);
+        self
+    }
+
+    /// Keeps rows for which `can` returns false, such as action rows, out of [`SessionList::draggable`]; every row drags without it.
+    pub fn row_draggable(mut self, can: RowDraggable<'a, K>) -> Self {
+        self.row_draggable = Some(can);
         self
     }
 
@@ -300,6 +312,7 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
             now,
             child_noun,
             drag,
+            row_draggable,
         } = self;
         let id = ui.make_persistent_id(id_salt);
         let fallback = ClockFormat::default();
@@ -315,6 +328,7 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
             now: now.or_else(UnixMs::now),
             child_noun,
             drag,
+            row_draggable,
         };
         let query = match search {
             Some(query) if !icon_only => {
@@ -451,6 +465,9 @@ fn row_ui<K: Clone + Hash + PartialEq, M: Clone>(
     shown: &Shown<'_, '_, K>,
 ) -> Option<SessionListAction<K, M>> {
     let row = shown.row;
+    let drag = c
+        .drag
+        .filter(|_| c.row_draggable.is_none_or(|can| can(&row.key)));
     let time = row.updated.map(|at| c.format.label(at, c.now));
     let mut item = SessionItem::new(&row.title)
         .subtitle(&row.subtitle)
@@ -458,7 +475,7 @@ fn row_ui<K: Clone + Hash + PartialEq, M: Clone>(
         .unread(row.unread)
         .selected(c.selected.is_some_and(|k| *k == row.key))
         .open(c.open.contains(&row.key))
-        .draggable(c.drag.is_some())
+        .draggable(drag.is_some())
         .collapsed(c.icon_only)
         .id(row_id(c.id, &row.key));
     if let Some(time) = &time {
@@ -487,7 +504,7 @@ fn row_ui<K: Clone + Hash + PartialEq, M: Clone>(
     let mut action = response
         .clicked()
         .then(|| SessionListAction::Open(row.key.clone()));
-    if let Some(set) = c.drag {
+    if let Some(set) = drag {
         let (started, active) = row_drag(ui, &response, parts.fold.as_ref());
         if started {
             set(ui.ctx(), &row.key);

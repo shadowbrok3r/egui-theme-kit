@@ -722,6 +722,8 @@ pub struct ChatDemo {
     open: Vec<u32>,
     /// The title card carries a close button and a drag handle, as in a split pane.
     pane_chrome: bool,
+    /// The theme menu and the pane chrome switch show under the title card.
+    settings: bool,
     next_key: u64,
     focus_pending: bool,
     /// Composer height measured last frame.
@@ -761,6 +763,7 @@ impl ChatDemo {
             preset,
             open: Vec::new(),
             pane_chrome: false,
+            settings: false,
             next_key: 0,
             focus_pending: true,
             composer_h: 96.0,
@@ -1084,7 +1087,8 @@ impl ChatDemo {
             self.sidebar_narrow
         };
         let leading = [BarButton::new(Ctl::Sessions, icons::MENU, "Sessions").selected(sidebar)];
-        let trailing = [BarButton::new(Ctl::Settings, icons::GEAR, "Settings")];
+        let trailing =
+            [BarButton::new(Ctl::Settings, icons::GEAR, "Settings").selected(self.settings)];
         let mut bar = SessionBar::new("chat_demo.session_bar", self.title.as_str())
             .status(s.status, None)
             .subtitle(s.subtitle)
@@ -1114,6 +1118,13 @@ impl ChatDemo {
         }
         self.on_bar(response.action, wide);
         ui.add_space(4.0);
+        if self.settings {
+            ui.horizontal(|ui| {
+                theme_menu(ui, &mut self.preset, 150.0);
+                toggle(ui, &mut self.pane_chrome, "Pane chrome");
+            });
+            ui.add_space(4.0);
+        }
 
         let rect = ui.available_rect_before_wrap();
         let column = rect.width().min(COLUMN_W);
@@ -1285,9 +1296,7 @@ impl ChatDemo {
             Some(SessionBarAction::Detail(detail)) => self.detail = detail,
             Some(SessionBarAction::Thinking(on)) => self.thinking = on,
             Some(SessionBarAction::Button(Ctl::Sessions)) => self.toggle_sidebar(wide),
-            Some(SessionBarAction::Button(Ctl::Settings)) => {
-                self.push_notice("Settings are not part of the demo".into(), Tone::Neutral);
-            }
+            Some(SessionBarAction::Button(Ctl::Settings)) => self.settings = !self.settings,
             Some(SessionBarAction::Close) => {
                 self.open.clear();
                 self.push_notice("Closed the panes beside".into(), Tone::Neutral);

@@ -1311,28 +1311,126 @@ fn the_row_plan_folds_the_switches_then_the_jump_label_then_the_view_label_then_
 }
 
 #[test]
+fn held_digits_widen_every_digit_and_pad_lone_ones() {
+    use super::title_card::held_digits;
+    assert_eq!(held_digits("Running 9s", '4'), "Running 44s");
+    assert_eq!(held_digits("Running 4m05s", '8'), "Running 88m88s");
+    assert_eq!(held_digits("Running 1m 05s", '4'), "Running 44m 44s");
+    assert_eq!(held_digits("2 left of 120", '7'), "77 left of 777");
+    assert_eq!(held_digits("Idle", '4'), "Idle");
+}
+
+#[test]
 fn the_row_plan_reads_the_reserved_status_width_so_a_ticking_label_keeps_it() {
     let ctx = context();
-    let mut widths = Vec::new();
+    let views = views();
+    let leading = [BarButton::new("drawer", icons::MENU, "Open navigation")];
+    let ticks: [&[&'static str]; 4] = [
+        &[
+            "Running 0s",
+            "Running 9s",
+            "Running 10s",
+            "Running 44s",
+            "Running 59s",
+        ],
+        &[
+            "Running 1m00s",
+            "Running 4m41s",
+            "Running 4m44s",
+            "Running 4m45s",
+            "Running 9m59s",
+            "Running 10m00s",
+            "Running 59m59s",
+        ],
+        &["Running 1h00m", "Running 9h59m", "Running 10h00m"],
+        &["Running 1m 11s", "Running 1m 58s", "Running 9m 00s"],
+    ];
+    let mut checked = 0;
     frame(&ctx, 400.0, Vec::new(), |ui| {
-        widths = ["Running 1m 11s", "Running 1m 58s", "Running 9m 00s"]
-            .into_iter()
-            .map(|label| {
-                let actual = text_galley(ui, label, TextStyle::Small.resolve(ui.style()))
-                    .size()
-                    .x;
-                (actual, super::title_card::reserved_width(ui, label))
-            })
-            .collect();
+        let small = TextStyle::Small.resolve(ui.style());
+        let width = |text: &str| text_galley(ui, text, small.clone()).size().x;
+        assert!(
+            width("Running 4m44s") > width("Running 0m00s"),
+            "the font's 4 is wider than its 0, so a zero reserve would let a tick flip the row"
+        );
+        assert!(width("Running 10s") > width("Running 9s"));
+        let widths = |label: &'static str, layout| {
+            SessionBar::<&str>::new("bar", TITLE)
+                .status(SessionStatus::Working, Some(label.into()))
+                .nav(NAV)
+                .leading(&leading)
+                .view(ViewMenu::new(0, &views))
+                .row_widths(ui, layout)
+        };
+        for group in ticks {
+            for label in group {
+                assert!(super::title_card::reserved_width(ui, label) >= width(label));
+            }
+            for layout in [
+                BarLayout::Full,
+                BarLayout::Elided,
+                BarLayout::Folded,
+                BarLayout::Compact,
+            ] {
+                let first = widths(group[0], layout);
+                for label in &group[1..] {
+                    assert_eq!(widths(label, layout), first, "{label:?} at {layout:?}");
+                    checked += 1;
+                }
+            }
+        }
     });
-    let reserved = widths[0].1;
-    for (actual, held) in &widths {
-        assert_eq!(*held, reserved, "{widths:?}");
-        assert!(*held >= *actual);
-    }
+    assert_eq!(checked, 4 * (4 + 6 + 2 + 2), "the frame ran");
+}
+
+#[test]
+fn a_card_holds_the_widest_label_of_each_status_until_the_session_changes() {
+    let views = views();
+    let leading = [BarButton::new("drawer", icons::MENU, "Open navigation")];
+    let title = "Fix the scroll jump in the transcript ".repeat(8);
+    let title_w = |ctx: &Context, status: SessionStatus, label: &'static str, session: u32| {
+        let mut id = Id::NULL;
+        for _ in 0..2 {
+            frame(ctx, 900.0, Vec::new(), |ui| {
+                id = bar_id(ui);
+                let _ = SessionBar::<&str>::new("bar", title.as_str())
+                    .status(status, Some(label.into()))
+                    .session(session)
+                    .leading(&leading)
+                    .view(ViewMenu::new(0, &views))
+                    .show_response(ui);
+            });
+        }
+        rect_of_id(ctx, id.with("title")).width()
+    };
+    let (working, waiting) = (SessionStatus::Working, SessionStatus::Waiting);
+    let long_label = "Compacting the context window";
+    let ctx = context();
+    let long = title_w(&ctx, working, long_label, 1);
+    let fresh = title_w(&context(), working, "Running 5s", 1);
     assert!(
-        widths[0].0 < widths[1].0,
-        "the labels differ in width: {widths:?}"
+        fresh > long + 40.0,
+        "{fresh} vs {long}: the status reserve sets the title's room"
+    );
+    assert_eq!(
+        title_w(&ctx, working, "Running 5s", 1),
+        long,
+        "a shorter label in the same status keeps the reserve"
+    );
+    assert_eq!(
+        title_w(&ctx, waiting, "Running 5s", 1),
+        title_w(&context(), waiting, "Running 5s", 1),
+        "another status keeps its own reserve"
+    );
+    assert_eq!(
+        title_w(&ctx, working, "Running 5s", 1),
+        long,
+        "returning to the status brings its reserve back"
+    );
+    assert_eq!(
+        title_w(&ctx, working, "Running 5s", 2),
+        fresh,
+        "another session drops it"
     );
 }
 
@@ -1585,6 +1683,11 @@ fn drag_chrome(
     out
 }
 
+/// A point on the chrome card's background clear of every control: the left end of the subtitle row.
+fn bare_point(texts: &[(String, Rect)], card: Rect) -> Pos2 {
+    Pos2::new(card.left() + 4.0, rect_of(texts, SUBTITLE).center().y)
+}
+
 #[test]
 fn dragging_the_background_reports_one_drag_start() {
     let chrome = Chrome {
@@ -1592,8 +1695,8 @@ fn dragging_the_background_reports_one_drag_start() {
         ..Chrome::new()
     };
     let ctx = context();
-    let (_, _, settled) = settle(&ctx, &chrome, 900.0, false);
-    let bare = settled.rect.left_top() + vec2(4.0, 4.0);
+    let (texts, _, settled) = settle(&ctx, &chrome, 900.0, false);
+    let bare = bare_point(&texts, settled.rect);
     let steps = [
         vec2(3.0, 0.0),
         vec2(20.0, 2.0),
@@ -1636,8 +1739,8 @@ fn a_still_click_on_the_background_clicks_and_a_long_hold_does_not_drag() {
         ..Chrome::new()
     };
     let ctx = context();
-    let (_, _, settled) = settle(&ctx, &chrome, 900.0, false);
-    let bare = settled.rect.left_top() + vec2(4.0, 4.0);
+    let (texts, _, settled) = settle(&ctx, &chrome, 900.0, false);
+    let bare = bare_point(&texts, settled.rect);
     let mut out = Vec::new();
     click(&ctx, 900.0, bare, |ui| out.push(chrome.show(ui, "bar")));
     assert!(out.iter().any(|r| r.clicked), "{out:?}");
@@ -1663,6 +1766,30 @@ fn a_still_click_on_the_background_clicks_and_a_long_hold_does_not_drag() {
         held.iter().all(|r| !r.drag_started && !r.clicked),
         "{held:?}"
     );
+}
+
+#[test]
+fn a_press_just_beside_a_button_reaches_it_with_or_without_the_drag_handle() {
+    for drag in [false, true] {
+        let chrome = Chrome {
+            drag,
+            ..Chrome::new()
+        };
+        let ctx = context();
+        let (_, id, settled) = settle(&ctx, &chrome, 900.0, false);
+        let tools = rect_of_id(&ctx, id.with(("trail", 0)));
+        let near = tools.center_top() - vec2(0.0, 2.0);
+        assert!(settled.rect.contains(near), "{near:?} is on the card");
+        let mut out = Vec::new();
+        click(&ctx, 900.0, near, |ui| out.push(chrome.show(ui, "bar")));
+        let actions: Vec<_> = out.iter().filter_map(|r| r.action.clone()).collect();
+        assert_eq!(
+            actions,
+            vec![SessionBarAction::Button("tools")],
+            "drag handle {drag}"
+        );
+        assert!(out.iter().all(|r| !r.clicked && !r.drag_started), "{out:?}");
+    }
 }
 
 #[test]
@@ -2065,4 +2192,100 @@ fn a_long_press_on_a_draggable_row_opens_its_menu_and_drags_nothing() {
     );
     assert!(actions.borrow().is_empty(), "{:?}", actions.borrow());
     assert!(DragAndDrop::payload::<SessionDrag<u32>>(&ctx).is_none());
+}
+
+#[test]
+fn a_draggable_list_still_scrolls_by_wheel() {
+    let ctx = context();
+    let rows: Vec<SessionRow<'static, u32>> = (0..24)
+        .map(|i| SessionRow::new(i, format!("Session {i}")))
+        .collect();
+    let sections = [SessionSection {
+        title: "Today".into(),
+        rows: &rows,
+        collapsed_by_default: false,
+    }];
+    let mut actions = Vec::new();
+    let mut run = |events: Vec<Event>| {
+        let mut seen = (0.0, Rect::NOTHING);
+        frame(&ctx, 400.0, events, |ui| {
+            let out = egui::ScrollArea::vertical()
+                .id_salt("rows")
+                .max_height(200.0)
+                .show(ui, |ui| drag_list(ui, &sections, &[], true));
+            actions.extend(out.inner);
+            seen = (out.state.clamped_offset().y, out.inner_rect);
+        });
+        seen
+    };
+    run(Vec::new());
+    let (top, area) = run(Vec::new());
+    assert_eq!(top, 0.0);
+    let wheel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -120.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    };
+    run(vec![Event::PointerMoved(area.center()), wheel]);
+    let mut offset = 0.0;
+    for _ in 0..40 {
+        offset = run(Vec::new()).0;
+    }
+    assert!(offset > 60.0, "the wheel scrolled the rows by {offset}");
+    assert!(actions.is_empty(), "{actions:?}");
+    assert!(DragAndDrop::payload::<SessionDrag<u32>>(&ctx).is_none());
+}
+
+#[test]
+fn rows_kept_out_of_dragging_still_open_and_the_rest_still_drag() {
+    let ctx = context();
+    let pinned = [
+        SessionRow::new(100_u32, "Inbox").kind(RowKind::Inbox),
+        SessionRow::new(101_u32, "Create desk").kind(RowKind::Pinned),
+    ];
+    let rows = drag_rows();
+    let sections = [SessionSection {
+        title: "Today".into(),
+        rows: &rows,
+        collapsed_by_default: false,
+    }];
+    let sessions_only = |key: &u32| *key < 100;
+    let actions = std::cell::RefCell::new(Vec::new());
+    let list = std::cell::Cell::new(Id::NULL);
+    let draw = |ui: &mut Ui| {
+        list.set(list_id(ui));
+        let action = SessionList::<u32, u8>::new("list", &sections)
+            .pinned(&pinned)
+            .draggable(true)
+            .row_draggable(&sessions_only)
+            .show(ui);
+        actions.borrow_mut().extend(action);
+    };
+    frame(&ctx, 400.0, Vec::new(), draw);
+    frame(&ctx, 400.0, Vec::new(), draw);
+    let drag = |key: u32| {
+        let from = rect_of_id(&ctx, row_id(list.get(), &key)).center();
+        let to = from + vec2(60.0, 0.0);
+        for events in [
+            vec![Event::PointerMoved(from), press(from, true)],
+            vec![Event::PointerMoved(from + vec2(30.0, 0.0))],
+            vec![Event::PointerMoved(to)],
+        ] {
+            frame(&ctx, 400.0, events, draw);
+        }
+        let carried = DragAndDrop::payload::<SessionDrag<u32>>(&ctx).map(|p| p.0);
+        frame(&ctx, 400.0, vec![press(to, false)], draw);
+        frame(&ctx, 400.0, Vec::new(), draw);
+        carried
+    };
+    assert_eq!(drag(101), None, "an action row carries nothing");
+    assert!(actions.borrow().is_empty(), "{:?}", actions.borrow());
+    assert_eq!(drag(5), Some(5));
+    assert_eq!(*actions.borrow(), vec![SessionListAction::Drag(5)]);
+    actions.borrow_mut().clear();
+    let row = rect_of_id(&ctx, row_id(list.get(), &101_u32));
+    click(&ctx, 400.0, row.center(), draw);
+    assert_eq!(*actions.borrow(), vec![SessionListAction::Open(101)]);
 }

@@ -214,13 +214,13 @@ With `chat`, the `chat` module holds a transcript, a composer, a session title c
   - `.trailing(&[BarButton])` adds buttons such as a tool calls toggle, and `.closable(tip)` adds a close button.
   - `.drag_handle(true)` makes the card's background a drag handle.
 
-  Leading and trailing buttons, the view menu and close never fold. As the card narrows, the switches, session buttons and chips fold into More, the jump drops its label and the view menu shows only its icon and count. A phone-width card then moves its chrome to a row above the title. `show_response` returns the action, whether a background drag started (it needs a press outside every control and movement past the click distance), whether the background was clicked, and the card's rect. Every id comes from the card's salt, so two cards can share a frame, one per pane.
+  Leading and trailing buttons, the view menu and close never fold. As the card narrows, the switches, session buttons and chips fold into More, the jump drops its label and the view menu shows only its icon and count. A phone-width card then moves its chrome to a row above the title. The card measures the status label with every digit at its widest and every number at least two digits long, and keeps, for each status, the widest label it has shown for the session, so a ticking timer does not reflow it. `show_response` returns the action, whether a background drag started (it needs a press outside every control and movement past the click distance), whether the background was clicked, and the card's rect. A press just beside a button still reaches the button. Every id comes from the card's salt, so two cards can share a frame, one per pane.
 - **`ChatAppBar`**, the flat bar for pages that show no session: view menu, switches and trailing buttons.
 - **`SessionList`**, pinned rows and foldable sections of sessions:
   - Rows can nest sub-agents as a tree.
   - The list can show a search field, row menus and an icon-only mode.
   - `.open_keys(&keys)` marks rows open in other panes with a faint accent bar and keeps their parents unfolded.
-  - `.draggable(true)` turns rows into drag sources on pointer screens. A drag carries a `SessionDrag(key)` payload and reports `SessionListAction::Drag`.
+  - `.draggable(on)` turns rows into drag sources. A drag carries a `SessionDrag(key)` payload and reports `SessionListAction::Drag`. The kit does not check the screen: pass `false` on a touch screen, where a dragging row takes over the list's drag-to-scroll. `.row_draggable(&|key| ..)` keeps rows such as pinned actions out of it.
 
 ## Fonts and icons
 
