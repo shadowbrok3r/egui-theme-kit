@@ -686,6 +686,7 @@ dependencies = [
  "egui_extras",
  "egui_glow",
  "egui_json_tree",
+ "egui_tiles",
  "log",
  "png 0.18.1",
  "qrcode",
@@ -799,6 +800,19 @@ checksum = "b01db36a09d6a6729ddf0c2108920497c867b1db5430e16f6d7f088246fe327b"
 dependencies = [
  "egui",
  "serde_json",
+]
+
+[[package]]
+name = "egui_tiles"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c08803282261f981e84f422b9f716450caee4c2a0301278e27aab721dff99218"
+dependencies = [
+ "ahash",
+ "egui",
+ "itertools 0.15.0",
+ "log",
+ "serde",
 ]
 
 [[package]]
