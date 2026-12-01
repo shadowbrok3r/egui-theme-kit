@@ -204,6 +204,24 @@ ui.add(egui::Button::new("Plain").with_class(widget_theme::STOCK));
 
 `primary_button`, `danger_button`, `ghost_button` and `kit::button(ButtonKind, text)` are shorthands. `widget_theme::set_enabled(ctx, false)` switches the kit look off until the context's memory is reset.
 
+## Chat widgets
+
+With `chat`, the `chat` module holds a transcript, a composer, a session title card, an app bar and a session list. Each widget takes borrowed app data and returns an action. `cargo run -p egui-theme-kit --example chat_demo --features chat,chat-json` shows them all.
+
+- **`SessionBar`**, the title card of the open session: status, a centred title you can rename, a subtitle, option chips, session buttons and a jump through your own messages. It can also carry a pane's chrome:
+  - `.leading(&[BarButton])` adds buttons such as the drawer toggle, and `.view(ViewMenu)` adds the page dropdown.
+  - `.detail(level)` adds the Simple and Detailed switch, and `.thinking(on)` adds the Thinking switch.
+  - `.trailing(&[BarButton])` adds buttons such as a tool calls toggle, and `.closable(tip)` adds a close button.
+  - `.drag_handle(true)` makes the card's background a drag handle.
+
+  Leading and trailing buttons, the view menu and close never fold. As the card narrows, the switches, session buttons and chips fold into More, the jump drops its label and the view menu shows only its icon and count. A phone-width card then moves its chrome to a row above the title. `show_response` returns the action, whether a background drag started (it needs a press outside every control and movement past the click distance), whether the background was clicked, and the card's rect. Every id comes from the card's salt, so two cards can share a frame, one per pane.
+- **`ChatAppBar`**, the flat bar for pages that show no session: view menu, switches and trailing buttons.
+- **`SessionList`**, pinned rows and foldable sections of sessions:
+  - Rows can nest sub-agents as a tree.
+  - The list can show a search field, row menus and an icon-only mode.
+  - `.open_keys(&keys)` marks rows open in other panes with a faint accent bar and keeps their parents unfolded.
+  - `.draggable(true)` turns rows into drag sources on pointer screens. A drag carries a `SessionDrag(key)` payload and reports `SessionListAction::Drag`.
+
 ## Fonts and icons
 
 `init` installs Inter as the first `Proportional` face, adds the `medium` and `semibold` families (`fonts::medium(size)`, `fonts::semibold(size)`, `RichText::medium()` and `.semibold()` from `RichTextExt`), and keeps egui's default faces as fallbacks. Inter's Private Use Area mappings are removed in memory so an icon font placed behind it owns those codepoints.

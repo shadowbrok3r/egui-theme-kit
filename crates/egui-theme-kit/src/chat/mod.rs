@@ -30,7 +30,8 @@ pub use palette::{ChatPalette, JsonColors, PaletteBuilder, ShellColors, legible}
 pub use session_bar::{
     AppBarAction, BarButton, BarLayout, ChatAppBar, ChipKind, MenuEntry, MenuEntryState,
     NewSession, NewSessionButton, OptionChip, RowKind, RowMenuState, SessionBar, SessionBarAction,
-    SessionItem, SessionList, SessionListAction, SessionRow, SessionSection, ViewItem, ViewMenu,
+    SessionBarResponse, SessionDrag, SessionItem, SessionList, SessionListAction, SessionRow,
+    SessionSection, ViewItem, ViewMenu,
 };
 pub use surface::{
     ChatSurface, FlatSurface, KitGlassSurface, SurfaceKind, paint_surface, set_surface, surface,
