@@ -2,8 +2,10 @@
 
 use std::borrow::Cow;
 
-use egui::{Align, CentralPanel, ComboBox, Frame, Layout, Rect, Ui, UiBuilder, pos2, vec2};
-use egui_theme_kit::PresetStyles;
+use egui::{
+    Align, CentralPanel, ComboBox, DragAndDrop, Frame, Layout, Rect, Stroke, StrokeKind, Ui,
+    UiBuilder, pos2, vec2,
+};
 use egui_theme_kit::chat::{
     Activity, AgentLines, AgentMessage, AppBarAction, ApprovalCard, AttachmentChip, BarButton,
     BoardAction, BoardGroup, CardAction, CardChoice, CardState, ChatAction, ChatAppBar, ChatEntry,
@@ -11,13 +13,14 @@ use egui_theme_kit::chat::{
     DetailLevel, EnterBehavior, Jump, LoadState, MentionCandidate, MentionRef, MentionSource,
     MenuEntry, MessageNav, NavStep, NewSessionButton, Notice, OptionChip, Payload, PlanCard,
     PlanStatus, PlanStep, PlusItem, Question, QuestionCard, QuestionForm, QuestionItem, Resolution,
-    SendIntent, SessionBar, SessionBarAction, SessionList, SessionListAction, SessionRow,
-    SessionSection, SessionStatus, SlashCommand, Tone, Transcript, TranscriptOptions,
+    SendIntent, SessionBar, SessionBarAction, SessionDrag, SessionList, SessionListAction,
+    SessionRow, SessionSection, SessionStatus, SlashCommand, Tone, Transcript, TranscriptOptions,
     TranscriptState, UnixMs, UserMessage, ViewItem, ViewMenu, WaitingBoard, WorkItem, WorkKind,
     WorkStatus, encode,
 };
-use egui_theme_kit::controls::{IconBox, PaletteItem, icon_button, icons};
+use egui_theme_kit::controls::{IconBox, PaletteItem, icon_button, icons, toggle, toggle_width};
 use egui_theme_kit::kit::ButtonKind;
+use egui_theme_kit::{PresetStyles, Tokens};
 use serde_json::json;
 
 /// Main column width at and above which the session list shows beside the chat.
@@ -47,10 +50,13 @@ enum Ctl {
     Branch,
     Files,
     Terminal,
+    Sessions,
+    Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum RowMenu {
+    OpenBeside,
     Rename,
     Archive,
 }
@@ -712,6 +718,12 @@ pub struct ChatDemo {
     title: String,
     error: Option<String>,
     preset: PresetStyles,
+    /// Sessions opened beside the chat, marked in the list.
+    open: Vec<u32>,
+    /// The title card carries a close button and a drag handle, as in a split pane.
+    pane_chrome: bool,
+    /// The theme menu and the pane chrome switch show under the title card.
+    settings: bool,
     next_key: u64,
     focus_pending: bool,
     /// Composer height measured last frame.
@@ -749,6 +761,9 @@ impl ChatDemo {
                 "Lost the connection to BENCH-07 for 4 s; output may be incomplete.".into(),
             ),
             preset,
+            open: Vec::new(),
+            pane_chrome: false,
+            settings: false,
             next_key: 0,
             focus_pending: true,
             composer_h: 96.0,
@@ -803,14 +818,59 @@ impl ChatDemo {
             UiBuilder::new()
                 .max_rect(main.shrink(8.0))
                 .layout(Layout::top_down(Align::Min)),
-            |ui| {
-                self.app_bar(ui, wide);
-                match self.view {
-                    View::Chats => self.chat(ui),
-                    View::Waiting => self.board(ui),
+            |ui| match self.view {
+                View::Chats => self.chat(ui, wide),
+                View::Waiting => {
+                    self.app_bar(ui, wide);
+                    self.board(ui);
                 }
             },
         );
+    }
+
+    fn toggle_sidebar(&mut self, wide: bool) {
+        let open = if wide {
+            &mut self.sidebar_wide
+        } else {
+            &mut self.sidebar_narrow
+        };
+        *open = !*open;
+    }
+
+    /// Marks `key` open beside the chat.
+    fn open_beside(&mut self, key: u32) {
+        if key != self.selected && !self.open.contains(&key) {
+            self.open.push(key);
+        }
+        self.push_notice(
+            format!("Opened beside: {}", session(key).title),
+            Tone::Neutral,
+        );
+    }
+
+    /// Takes a session row dropped on `rect`, outlining it while one is dragged over it.
+    fn accept_drop(&mut self, ui: &Ui, rect: Rect) {
+        let Some(payload) = DragAndDrop::payload::<SessionDrag<u32>>(ui.ctx()) else {
+            return;
+        };
+        if !ui
+            .ctx()
+            .pointer_interact_pos()
+            .is_some_and(|p| rect.contains(p))
+        {
+            return;
+        }
+        let t = Tokens::get(ui.ctx());
+        ui.painter().rect_stroke(
+            rect,
+            t.radius_md,
+            Stroke::new(2.0, t.primary),
+            StrokeKind::Inside,
+        );
+        if ui.input(|i| i.pointer.any_released()) {
+            DragAndDrop::clear_payload(ui.ctx());
+            self.open_beside(payload.0);
+        }
     }
 
     fn app_bar(&mut self, ui: &mut Ui, wide: bool) {
@@ -839,19 +899,14 @@ impl ChatDemo {
                 if icon_button(ui, icons::MENU, IconBox::Md, show_sidebar, "Sessions").clicked() {
                     toggle_sidebar = true;
                 }
-                if wide {
-                    theme_menu(ui, preset);
+                if wide && !show_sidebar {
+                    theme_menu(ui, preset, 150.0);
                 }
             });
         self.detail = detail;
         self.thinking = thinking;
         if toggle_sidebar {
-            let open = if wide {
-                &mut self.sidebar_wide
-            } else {
-                &mut self.sidebar_narrow
-            };
-            *open = !*open;
+            self.toggle_sidebar(wide);
         }
         match action {
             Some(AppBarAction::View(view)) => self.view = view,
@@ -887,6 +942,14 @@ impl ChatDemo {
                 Tone::Neutral,
             );
         }
+        ui.horizontal(|ui| {
+            let label = "Pane chrome";
+            let gap = ui.spacing().item_spacing.x;
+            let menu_w = ui.available_width() - toggle_width(ui, label) - 2.0 * gap;
+            theme_menu(ui, &mut self.preset, menu_w.clamp(80.0, 150.0));
+            toggle(ui, &mut self.pane_chrome, label)
+                .on_hover_text("A close button and a drag handle on the title card");
+        });
         ui.add_space(6.0);
         let row = |s: &'static DemoSession| {
             SessionRow::new(s.key, s.title)
@@ -917,6 +980,12 @@ impl ChatDemo {
         ];
         let menu = [
             MenuEntry {
+                id: RowMenu::OpenBeside,
+                label: text("Open to the side"),
+                icon: Some(icons::EXPAND),
+                danger: false,
+            },
+            MenuEntry {
                 id: RowMenu::Rename,
                 label: text("Rename"),
                 icon: None,
@@ -929,10 +998,13 @@ impl ChatDemo {
                 danger: true,
             },
         ];
+        let touch = ui.input(|i| i.has_touch_screen());
         let action = SessionList::new("chat_demo.sessions", &sections)
             .child_noun("sub-agent", "sub-agents")
             .pinned(&pinned)
             .selected(Some(&self.selected))
+            .open_keys(&self.open)
+            .draggable(!touch)
             .search(&mut self.search)
             .row_menu(&menu)
             .mention_entry(true)
@@ -946,24 +1018,30 @@ impl ChatDemo {
             Some(SessionListAction::MentionInChat(key)) => {
                 self.composer.insert_mention(mention_of(session(key)));
             }
+            Some(SessionListAction::Menu {
+                key,
+                item: RowMenu::OpenBeside,
+            }) => self.open_beside(key),
             Some(SessionListAction::Menu { key, item }) => {
-                let what = match item {
-                    RowMenu::Rename => "Rename",
-                    RowMenu::Archive => "Archive",
+                let what = if item == RowMenu::Rename {
+                    "Rename"
+                } else {
+                    "Archive"
                 };
                 self.push_notice(format!("{what}: {}", session(key).title), Tone::Neutral);
             }
-            None => {}
+            Some(SessionListAction::Drag(_)) | None => {}
         }
     }
 
     fn open(&mut self, key: u32) {
+        self.open.retain(|k| *k != key);
         self.selected = key;
         self.title = session(key).title.to_owned();
         self.sidebar_narrow = false;
     }
 
-    fn chat(&mut self, ui: &mut Ui) {
+    fn chat(&mut self, ui: &mut Ui, wide: bool) {
         let s = session(self.selected);
         let chips = [
             OptionChip::new(Ctl::Model, "Model", MODELS[self.model].clone())
@@ -996,6 +1074,21 @@ impl ChatDemo {
             BarButton::new(Ctl::Files, icons::FILE_DIFF, "Changed files").badge(2),
             BarButton::new(Ctl::Terminal, icons::TERMINAL, "Terminal"),
         ];
+        let waiting = self.waiting_cards().len() as u32 + 1;
+        let views = [
+            ViewItem::new(View::Chats, "Chats").icon(icons::LIST),
+            ViewItem::new(View::Waiting, "Waiting")
+                .icon(icons::QUESTION)
+                .badge(waiting, Tone::Warn),
+        ];
+        let sidebar = if wide {
+            self.sidebar_wide
+        } else {
+            self.sidebar_narrow
+        };
+        let leading = [BarButton::new(Ctl::Sessions, icons::MENU, "Sessions").selected(sidebar)];
+        let trailing =
+            [BarButton::new(Ctl::Settings, icons::GEAR, "Settings").selected(self.settings)];
         let mut bar = SessionBar::new("chat_demo.session_bar", self.title.as_str())
             .status(s.status, None)
             .subtitle(s.subtitle)
@@ -1003,13 +1096,35 @@ impl ChatDemo {
             .session(self.selected)
             .chips(&chips)
             .buttons(&buttons)
-            .nav(self.nav);
+            .nav(self.nav)
+            .leading(&leading)
+            .trailing(&trailing)
+            .detail(self.detail)
+            .thinking(self.thinking)
+            .drag_handle(self.pane_chrome)
+            .view(ViewMenu::new(self.view, &views));
+        if self.pane_chrome {
+            bar = bar.closable("Close pane");
+        }
         if let Some(error) = &self.error {
             bar = bar.error(error.as_str());
         }
-        let action = bar.show(ui);
-        self.on_bar(action);
+        let response = bar.show_response(ui);
+        if response.drag_started {
+            self.push_notice(
+                "Dragging the pane: split panes move it to the edge it is dropped on".into(),
+                Tone::Info,
+            );
+        }
+        self.on_bar(response.action, wide);
         ui.add_space(4.0);
+        if self.settings {
+            ui.horizontal(|ui| {
+                theme_menu(ui, &mut self.preset, 150.0);
+                toggle(ui, &mut self.pane_chrome, "Pane chrome");
+            });
+            ui.add_space(4.0);
+        }
 
         let rect = ui.available_rect_before_wrap();
         let column = rect.width().min(COLUMN_W);
@@ -1040,6 +1155,7 @@ impl ChatDemo {
                 .layout(Layout::top_down(Align::Min)),
             |ui| self.transcript(ui),
         );
+        self.accept_drop(ui, rect);
     }
 
     fn transcript(&mut self, ui: &mut Ui) {
@@ -1173,9 +1289,18 @@ impl ChatDemo {
             .collect()
     }
 
-    fn on_bar(&mut self, action: Option<SessionBarAction<Ctl>>) {
+    fn on_bar(&mut self, action: Option<SessionBarAction<Ctl, View>>, wide: bool) {
         match action {
             Some(SessionBarAction::Rename(title)) => self.title = title,
+            Some(SessionBarAction::View(view)) => self.view = view,
+            Some(SessionBarAction::Detail(detail)) => self.detail = detail,
+            Some(SessionBarAction::Thinking(on)) => self.thinking = on,
+            Some(SessionBarAction::Button(Ctl::Sessions)) => self.toggle_sidebar(wide),
+            Some(SessionBarAction::Button(Ctl::Settings)) => self.settings = !self.settings,
+            Some(SessionBarAction::Close) => {
+                self.open.clear();
+                self.push_notice("Closed the panes beside".into(), Tone::Neutral);
+            }
             Some(SessionBarAction::Chip { id, choice }) => match id {
                 Ctl::Model => self.model = choice,
                 Ctl::Access => self.access = choice,
@@ -1336,12 +1461,12 @@ impl ChatDemo {
     }
 }
 
-/// A theme picker over the built-in presets.
-fn theme_menu(ui: &mut Ui, preset: &mut PresetStyles) {
+/// A theme picker `width` wide over the built-in presets.
+fn theme_menu(ui: &mut Ui, preset: &mut PresetStyles, width: f32) {
     let before = *preset;
     ComboBox::from_id_salt("chat_demo.theme")
         .selected_text(preset.as_str())
-        .width(150.0)
+        .width(width)
         .show_ui(ui, |ui| {
             for p in egui_theme_kit::presets::MATCHABLE_PRESETS {
                 ui.selectable_value(preset, p, p.as_str());

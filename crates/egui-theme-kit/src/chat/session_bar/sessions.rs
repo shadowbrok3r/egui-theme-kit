@@ -2,9 +2,9 @@
 
 use std::hash::Hash;
 
-use egui::{AsIdSalt, Id, IdSalt, Ui};
+use egui::{AsIdSalt, Context, CursorIcon, DragAndDrop, Id, IdSalt, PointerButton, Response, Ui};
 
-use super::row::{Fold, SessionItem};
+use super::row::{Fold, SessionItem, paint_drag_ghost};
 use super::tree::{self, TreeGuide};
 use crate::chat::icons::ChatIcons;
 use crate::chat::types::{ClockFormat, CowStr, SessionStatus, TimeFormat, Tone, UnixMs};
@@ -131,13 +131,28 @@ pub enum MenuEntryState {
 /// Decides per row how each [`MenuEntry`] appears.
 pub type RowMenuState<'a, K, M> = &'a dyn Fn(&K, &M) -> MenuEntryState;
 
+/// Decides per row whether a [`SessionList::draggable`] list lets it be dragged.
+pub type RowDraggable<'a, K> = &'a dyn Fn(&K) -> bool;
+
 /// What the user did in the session list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionListAction<K, M> {
     Open(K),
-    Menu { key: K, item: M },
+    Menu {
+        key: K,
+        item: M,
+    },
     MentionInChat(K),
+    /// A drag of the row began; [`egui::DragAndDrop`] carries its [`SessionDrag`] until the pointer is released.
+    Drag(K),
 }
+
+/// The [`egui::DragAndDrop`] payload of a row dragged out of a [`SessionList::draggable`] list: the row's key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SessionDrag<K>(pub K);
+
+/// Sets the drag payload of the row keyed `key`.
+type DragPayload<K> = fn(&Context, &K);
 
 /// Pinned rows, then sections, with an optional search field.
 pub struct SessionList<'a, K, M> {
@@ -145,6 +160,7 @@ pub struct SessionList<'a, K, M> {
     pinned: &'a [SessionRow<'a, K>],
     sections: &'a [SessionSection<'a, K>],
     selected: Option<&'a K>,
+    open: &'a [K],
     search: Option<&'a mut String>,
     icon_only: bool,
     row_menu: &'a [MenuEntry<'a, M>],
@@ -153,12 +169,15 @@ pub struct SessionList<'a, K, M> {
     time_format: Option<&'a dyn TimeFormat>,
     now: Option<UnixMs>,
     child_noun: (&'a str, &'a str),
+    drag: Option<DragPayload<K>>,
+    row_draggable: Option<RowDraggable<'a, K>>,
 }
 
 /// What every row of one list draws with.
 struct RowCtx<'a, K, M> {
     id: Id,
     selected: Option<&'a K>,
+    open: &'a [K],
     icon_only: bool,
     row_menu: &'a [MenuEntry<'a, M>],
     row_menu_state: Option<RowMenuState<'a, K, M>>,
@@ -166,6 +185,13 @@ struct RowCtx<'a, K, M> {
     format: &'a dyn TimeFormat,
     now: Option<UnixMs>,
     child_noun: (&'a str, &'a str),
+    drag: Option<DragPayload<K>>,
+    row_draggable: Option<RowDraggable<'a, K>>,
+}
+
+/// Sets `key`'s [`SessionDrag`] as the drag-and-drop payload.
+fn set_payload<K: Clone + Send + Sync + 'static>(ctx: &Context, key: &K) {
+    DragAndDrop::set_payload(ctx, SessionDrag(key.clone()));
 }
 
 /// One row as drawn: its tree connector and fold chip, if any.
@@ -183,6 +209,7 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
             pinned: &[],
             sections,
             selected: None,
+            open: &[],
             search: None,
             icon_only: false,
             row_menu: &[],
@@ -191,6 +218,8 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
             time_format: None,
             now: None,
             child_noun: ("child", "children"),
+            drag: None,
+            row_draggable: None,
         }
     }
 
@@ -201,6 +230,27 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
 
     pub fn selected(mut self, key: Option<&'a K>) -> Self {
         self.selected = key;
+        self
+    }
+
+    /// Rows open elsewhere, such as in split panes, besides the selected one; each gets a faint accent bar and keeps its parent unfolded.
+    pub fn open_keys(mut self, keys: &'a [K]) -> Self {
+        self.open = keys;
+        self
+    }
+
+    /// Makes rows drag-and-drop sources carrying [`SessionDrag`] that report [`SessionListAction::Drag`]; a dragging row no longer scrolls the list by touch.
+    pub fn draggable(mut self, on: bool) -> Self
+    where
+        K: Send + Sync + 'static,
+    {
+        self.drag = on.then_some(set_payload::<K> as DragPayload<K>);
+        self
+    }
+
+    /// Keeps rows for which `can` returns false, such as action rows, out of [`SessionList::draggable`]; every row drags without it.
+    pub fn row_draggable(mut self, can: RowDraggable<'a, K>) -> Self {
+        self.row_draggable = Some(can);
         self
     }
 
@@ -252,6 +302,7 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
             pinned,
             sections,
             selected,
+            open,
             search,
             icon_only,
             row_menu,
@@ -260,12 +311,15 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
             time_format,
             now,
             child_noun,
+            drag,
+            row_draggable,
         } = self;
         let id = ui.make_persistent_id(id_salt);
         let fallback = ClockFormat::default();
         let c = RowCtx {
             id,
             selected,
+            open,
             icon_only,
             row_menu,
             row_menu_state,
@@ -273,6 +327,8 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
             format: time_format.unwrap_or(&fallback),
             now: now.or_else(UnixMs::now),
             child_noun,
+            drag,
+            row_draggable,
         };
         let query = match search {
             Some(query) if !icon_only => {
@@ -358,6 +414,7 @@ fn visible_rows<'r, 'a, K: Hash + PartialEq, M>(
         .collect();
     let lively = |r: &SessionRow<'_, K>| {
         c.selected.is_some_and(|k| *k == r.key)
+            || c.open.contains(&r.key)
             || matches!(r.status, SessionStatus::Working | SessionStatus::Waiting)
     };
     let mut out = Vec::new();
@@ -408,12 +465,17 @@ fn row_ui<K: Clone + Hash + PartialEq, M: Clone>(
     shown: &Shown<'_, '_, K>,
 ) -> Option<SessionListAction<K, M>> {
     let row = shown.row;
+    let drag = c
+        .drag
+        .filter(|_| c.row_draggable.is_none_or(|can| can(&row.key)));
     let time = row.updated.map(|at| c.format.label(at, c.now));
     let mut item = SessionItem::new(&row.title)
         .subtitle(&row.subtitle)
         .status(row.status)
         .unread(row.unread)
         .selected(c.selected.is_some_and(|k| *k == row.key))
+        .open(c.open.contains(&row.key))
+        .draggable(drag.is_some())
         .collapsed(c.icon_only)
         .id(row_id(c.id, &row.key));
     if let Some(time) = &time {
@@ -442,6 +504,17 @@ fn row_ui<K: Clone + Hash + PartialEq, M: Clone>(
     let mut action = response
         .clicked()
         .then(|| SessionListAction::Open(row.key.clone()));
+    if let Some(set) = drag {
+        let (started, active) = row_drag(ui, &response, parts.fold.as_ref());
+        if started {
+            set(ui.ctx(), &row.key);
+            action = action.or(Some(SessionListAction::Drag(row.key.clone())));
+        }
+        if active {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            paint_drag_ghost(ui, response.id, &row.title, row.status);
+        }
+    }
     let entries: Vec<(&MenuEntry<'_, M>, bool)> = c
         .row_menu
         .iter()
@@ -485,6 +558,29 @@ fn row_ui<K: Clone + Hash + PartialEq, M: Clone>(
         }
     });
     action
+}
+
+/// Whether a drag of the row `response` began this frame, and whether one is under way; a drag starts once per press, when the pointer moves past the click distance from a press outside the `fold` chip.
+fn row_drag(ui: &Ui, response: &Response, fold: Option<&Response>) -> (bool, bool) {
+    let max_click = ui.ctx().options(|o| o.input_options.max_click_dist);
+    let (origin, moved) = ui.input(|i| {
+        let moved = i
+            .pointer
+            .total_drag_delta()
+            .is_some_and(|d| d.length() > max_click);
+        (i.pointer.press_origin(), moved)
+    });
+    let sent_id = response.id.with("drag_sent");
+    let dragging = response.dragged_by(PointerButton::Primary);
+    let sent = dragging && ui.data(|d| d.get_temp::<bool>(sent_id)).unwrap_or(false);
+    let on_fold = fold.is_some_and(|f| origin.is_some_and(|p| f.rect.contains(p)));
+    let started = dragging && !sent && moved && !on_fold;
+    if started {
+        ui.data_mut(|d| d.insert_temp(sent_id, true));
+    } else if !dragging {
+        ui.data_mut(|d| d.remove::<bool>(sent_id));
+    }
+    (started, sent || started)
 }
 
 /// What the new-session button produced.

@@ -1,14 +1,15 @@
 //! A two-line session row: status dot, title and updated time over the subtitle and badges.
 
 use egui::{
-    Color32, CursorIcon, Id, Rect, Response, Role, Sense, Stroke, TextStyle, Ui, Vec2, WidgetInfo,
-    pos2, vec2,
+    Color32, CursorIcon, Id, LayerId, Order, Rect, Response, Role, Sense, Stroke, StrokeKind,
+    TextStyle, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use super::parts::{TOUCH_MIN, count_fill, paint_count, touch};
 use super::tree::TreeGuide;
 use crate::chat::icons::ChatIcons;
 use crate::chat::palette::ChatPalette;
+use crate::chat::surface::SurfaceKind;
 use crate::chat::types::{SessionStatus, Tone};
 use crate::controls::{
     State, StatusDot, count_badge, elided, focus_ring, kit, medium_font_sized, paint_box,
@@ -46,6 +47,14 @@ const TREE_ALPHA: f32 = 0.7;
 const TREE_GAP: f32 = 2.0;
 /// Shortest fold-chip hit target on a pointer screen.
 const FOLD_HIT_H: f32 = 24.0;
+/// Opacity of the accent bar of a row open elsewhere.
+const OPEN_ALPHA: f32 = 0.45;
+/// Accessible description of a row open elsewhere.
+const OPEN_NOTE: &str = "Open in a pane";
+/// Widest title a dragged row's pill shows.
+const GHOST_MAX_W: f32 = 260.0;
+/// Offset of a dragged row's pill from the pointer.
+const GHOST_OFFSET: Vec2 = Vec2::new(14.0, 10.0);
 
 /// A parent row's fold chip: how many children it has and whether they show.
 #[derive(Clone, Copy, Debug)]
@@ -85,6 +94,8 @@ pub struct SessionItem<'a> {
     unread: u32,
     badge: Option<(&'a str, Tone)>,
     selected: bool,
+    open: bool,
+    draggable: bool,
     collapsed: bool,
     id: Option<Id>,
     tree: Option<TreeGuide>,
@@ -101,6 +112,8 @@ impl<'a> SessionItem<'a> {
             unread: 0,
             badge: None,
             selected: false,
+            open: false,
+            draggable: false,
             collapsed: false,
             id: None,
             tree: None,
@@ -138,6 +151,18 @@ impl<'a> SessionItem<'a> {
 
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// Marks a row open elsewhere, such as in a split pane, with a faint accent bar.
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    /// Senses drags as well as clicks.
+    pub fn draggable(mut self, draggable: bool) -> Self {
+        self.draggable = draggable;
         self
     }
 
@@ -193,10 +218,19 @@ impl<'a> SessionItem<'a> {
         };
         let (auto, rect) = ui.allocate_space(size);
         let id = self.id.unwrap_or(auto);
-        let response = ui.interact(rect, id, Sense::click());
+        let sense = if self.draggable {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        };
+        let response = ui.interact(rect, id, sense);
         response.widget_info(|| {
             WidgetInfo::selected(Role::Button, ui.is_enabled(), self.selected, self.title)
         });
+        if self.open {
+            ui.ctx()
+                .accesskit_node_builder(id, |node| node.set_description(OPEN_NOTE));
+        }
         let response = response.on_hover_cursor(CursorIcon::PointingHand);
         let fold = self.fold.filter(|_| !self.collapsed).map(|f| {
             let chip = fold_chip_rect(ui, rect, &f);
@@ -237,16 +271,22 @@ impl<'a> SessionItem<'a> {
         let how = ui
             .ctx()
             .animate_bool_with_time(response.id, self.selected, FADE_SECS);
+        let full = rect.height() - 2.0 * ACCENT_INSET_Y;
+        let bar = |share: f32| {
+            Rect::from_center_size(
+                pos2(rect.left() + ACCENT_W / 2.0, rect.center().y),
+                vec2(ACCENT_W, (full * share).max(ACCENT_W)),
+            )
+        };
+        if self.open && how < 1.0 {
+            let ink = p.accent.gamma_multiply(OPEN_ALPHA * (1.0 - how));
+            ui.painter().rect_filled(bar(1.0), ACCENT_W / 2.0, ink);
+        }
         if how > 0.0 {
             ui.painter()
                 .rect_filled(rect, p.radius_card, p.accent_soft.gamma_multiply(how));
-            let full = rect.height() - 2.0 * ACCENT_INSET_Y;
-            let bar = Rect::from_center_size(
-                pos2(rect.left() + ACCENT_W / 2.0, rect.center().y),
-                vec2(ACCENT_W, (full * how).max(ACCENT_W)),
-            );
             ui.painter()
-                .rect_filled(bar, ACCENT_W / 2.0, p.accent.gamma_multiply(how));
+                .rect_filled(bar(how), ACCENT_W / 2.0, p.accent.gamma_multiply(how));
         }
         if self.collapsed {
             self.paint_collapsed(ui, rect, &p);
@@ -365,6 +405,46 @@ impl<'a> SessionItem<'a> {
             ui.painter().galley(pos, galley, ink);
         }
     }
+}
+
+/// Paints a pill with the status dot and `title` of the row `id` being dragged, beside the pointer.
+pub(super) fn paint_drag_ghost(ui: &Ui, id: Id, title: &str, status: SessionStatus) {
+    let Some(pointer) = ui.ctx().pointer_interact_pos() else {
+        return;
+    };
+    let (_, m) = kit(ui);
+    let p = ChatPalette::of(ui);
+    let body = TextStyle::Body.resolve(ui.style());
+    let galley = elided(ui, title, medium_font_sized(ui, body.size), GHOST_MAX_W);
+    let dot = StatusDot::new(status.tone().color(&p)).diameter(COLLAPSED_DOT);
+    let size = vec2(
+        whole(m.pad.x + dot.side() + GAP + galley.size().x + m.pad.x),
+        m.control_h.max(galley.size().y),
+    );
+    let rect = Rect::from_min_size((pointer + GHOST_OFFSET).round(), size);
+    let painter = ui
+        .ctx()
+        .layer_painter(LayerId::new(Order::Tooltip, id.with("ghost")));
+    let (fill, edge, radius) = SurfaceKind::Popup.flat(&p);
+    painter.rect(
+        rect,
+        radius,
+        fill,
+        Stroke::new(1.0, edge),
+        StrokeKind::Inside,
+    );
+    let cy = rect.center().y;
+    painter.circle_filled(
+        pos2(rect.left() + m.pad.x + dot.side() / 2.0, cy),
+        COLLAPSED_DOT / 2.0,
+        status.tone().color(&p),
+    );
+    let x = rect.left() + m.pad.x + dot.side() + GAP;
+    painter.galley(
+        pos2(x, (cy - galley.size().y / 2.0).round()),
+        galley,
+        p.text,
+    );
 }
 
 /// Vertical centres of the title and subtitle lines of a row in `rect`.

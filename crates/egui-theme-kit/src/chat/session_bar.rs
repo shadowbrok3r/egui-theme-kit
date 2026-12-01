@@ -1,4 +1,4 @@
-//! Chat chrome: the global app bar, the per-session title card and the session list.
+//! Chat chrome: the global app bar, the per-session title card with optional pane chrome, and the session list with drag sources and open-pane marks.
 
 mod app_bar;
 mod chips;
@@ -14,13 +14,13 @@ mod tests;
 
 use std::hash::Hash;
 
-use egui::{AsIdSalt, IdSalt};
+use egui::{AsIdSalt, IdSalt, Rect};
 
 pub use layout::BarLayout;
 pub use row::{Fold, SessionItem, SessionItemResponse};
 pub use sessions::{
-    MenuEntry, MenuEntryState, NewSession, NewSessionButton, RowKind, RowMenuState, SessionList,
-    SessionListAction, SessionRow, SessionSection,
+    MenuEntry, MenuEntryState, NewSession, NewSessionButton, RowDraggable, RowKind, RowMenuState,
+    SessionDrag, SessionList, SessionListAction, SessionRow, SessionSection,
 };
 
 use super::transcript::DetailLevel;
@@ -239,18 +239,46 @@ impl<'a, K> OptionChip<'a, K> {
 
 /// What the user did in the session title card.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SessionBarAction<K> {
+pub enum SessionBarAction<K, V = ()> {
     Rename(String),
-    Chip { id: K, choice: usize },
+    Chip {
+        id: K,
+        choice: usize,
+    },
     ChipAction(K),
-    ChipToggle { id: K, on: bool },
+    ChipToggle {
+        id: K,
+        on: bool,
+    },
+    /// A leading, session or trailing button.
     Button(K),
     Nav(NavStep),
     DismissError,
+    /// A view picked in the view menu that differs from the selected one.
+    View(V),
+    /// The detail level picked inline or in More.
+    Detail(DetailLevel),
+    /// The Thinking switch's new state.
+    Thinking(bool),
+    /// The close button.
+    Close,
 }
 
-/// The per-session title card: status, centred title and subtitle, chips, buttons and message jump.
-pub struct SessionBar<'a, K> {
+/// The title card's action and how its background was used.
+#[must_use]
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionBarResponse<K, V = ()> {
+    pub action: Option<SessionBarAction<K, V>>,
+    /// A drag began on the background this frame: pressed outside every control and moved past the click distance; only with [`SessionBar::drag_handle`].
+    pub drag_started: bool,
+    /// The background was clicked without moving, away from every control and its near-miss margin; only with [`SessionBar::drag_handle`].
+    pub clicked: bool,
+    /// The card's rect, without the error callout.
+    pub rect: Rect,
+}
+
+/// The per-session title card: status, centred title and subtitle, chips, buttons and message jump, plus optional pane chrome.
+pub struct SessionBar<'a, K, V = ()> {
     id_salt: IdSalt,
     status: SessionStatus,
     status_label: Option<CowStr<'a>>,
@@ -264,6 +292,13 @@ pub struct SessionBar<'a, K> {
     buttons: &'a [BarButton<'a, K>],
     nav: Option<MessageNav>,
     error: Option<CowStr<'a>>,
+    leading: &'a [BarButton<'a, K>],
+    view: Option<ViewMenu<'a, V>>,
+    detail: Option<DetailLevel>,
+    thinking: Option<bool>,
+    trailing: &'a [BarButton<'a, K>],
+    close: Option<CowStr<'a>>,
+    drag_handle: bool,
 }
 
 impl<'a, K: Clone + Hash> SessionBar<'a, K> {
@@ -281,9 +316,18 @@ impl<'a, K: Clone + Hash> SessionBar<'a, K> {
             buttons: &[],
             nav: None,
             error: None,
+            leading: &[],
+            view: None,
+            detail: None,
+            thinking: None,
+            trailing: &[],
+            close: None,
+            drag_handle: false,
         }
     }
+}
 
+impl<'a, K: Clone + Hash, V> SessionBar<'a, K, V> {
     /// Status dot and label; the label defaults to [`SessionStatus::label`].
     pub fn status(mut self, status: SessionStatus, label: Option<CowStr<'a>>) -> Self {
         self.status = status;
@@ -334,5 +378,79 @@ impl<'a, K: Clone + Hash> SessionBar<'a, K> {
     pub fn error(mut self, error: impl Into<CowStr<'a>>) -> Self {
         self.error = Some(error.into());
         self
+    }
+
+    /// Square buttons before the view menu, such as the drawer toggle; they never fold.
+    pub fn leading(mut self, buttons: &'a [BarButton<'a, K>]) -> Self {
+        self.leading = buttons;
+        self
+    }
+
+    /// The page dropdown at the leading edge; a tight row shows its icon, count and caret alone.
+    pub fn view<W: Clone + PartialEq>(
+        self,
+        view: impl Into<Option<ViewMenu<'a, W>>>,
+    ) -> SessionBar<'a, K, W> {
+        SessionBar {
+            id_salt: self.id_salt,
+            status: self.status,
+            status_label: self.status_label,
+            status_in_subtitle: self.status_in_subtitle,
+            title: self.title,
+            subtitle: self.subtitle,
+            renamable: self.renamable,
+            session: self.session,
+            chips: self.chips,
+            buttons: self.buttons,
+            nav: self.nav,
+            error: self.error,
+            leading: self.leading,
+            view: view.into(),
+            detail: self.detail,
+            thinking: self.thinking,
+            trailing: self.trailing,
+            close: self.close,
+            drag_handle: self.drag_handle,
+        }
+    }
+
+    /// Adds the Simple and Detailed switch, showing `level`.
+    pub fn detail(mut self, level: DetailLevel) -> Self {
+        self.detail = Some(level);
+        self
+    }
+
+    /// Adds the Thinking switch, showing `on`.
+    pub fn thinking(mut self, on: bool) -> Self {
+        self.thinking = Some(on);
+        self
+    }
+
+    /// Buttons at the trailing edge that never fold, such as the tool calls toggle.
+    pub fn trailing(mut self, buttons: &'a [BarButton<'a, K>]) -> Self {
+        self.trailing = buttons;
+        self
+    }
+
+    /// A close button named `tip` at the trailing edge.
+    pub fn closable(mut self, tip: impl Into<CowStr<'a>>) -> Self {
+        self.close = Some(tip.into());
+        self
+    }
+
+    /// Makes the card's background a drag handle; [`SessionBar::show_response`] reports its drags and clicks.
+    pub fn drag_handle(mut self, on: bool) -> Self {
+        self.drag_handle = on;
+        self
+    }
+
+    /// Whether any app chrome is set, which orders the title row for it.
+    fn has_chrome(&self) -> bool {
+        !self.leading.is_empty()
+            || self.view.is_some()
+            || self.detail.is_some()
+            || self.thinking.is_some()
+            || !self.trailing.is_empty()
+            || self.close.is_some()
     }
 }

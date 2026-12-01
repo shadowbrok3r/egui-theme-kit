@@ -65,7 +65,8 @@ pub use layout::{
 };
 pub use list::ListItem;
 pub use meter::{
-    ProgressBar, Segment, Slider, meter, progress_bar, segmented, slider, usage_meter,
+    ProgressBar, Segment, Slider, meter, progress_bar, segmented, segmented_width, slider,
+    usage_meter,
 };
 pub use nav::{NavItem, nav_item};
 pub use palette::{
@@ -81,12 +82,14 @@ pub use tiles::{
     ActionTile, Avatar, Check, IconChip, StatTile, TILE_CHIP, TileMark, Trend, action_tile, avatar,
     check_row, initials, name_hue, stat_tile, status_chip, tile_columns, tile_grid,
 };
-pub use toggle::{Toggle, checkbox, toggle};
+pub use toggle::{Toggle, checkbox, toggle, toggle_width};
 
 pub(crate) use crate::kit::{
     CHECK_INSET, LABEL_GAP, State, box_radius, button_colors, checkbox_colors, dropdown_colors,
     field_border, selected_colors,
 };
+#[cfg(feature = "chat")]
+pub(crate) use labels::VLINE_W;
 pub(crate) use layout::menu_rows;
 
 /// A state the gallery forces on the controls it draws.

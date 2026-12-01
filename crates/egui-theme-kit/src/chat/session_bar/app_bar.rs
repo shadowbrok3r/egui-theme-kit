@@ -1,10 +1,11 @@
 //! The global app bar and its view dropdown.
 
 use std::hash::Hash;
+use std::sync::Arc;
 
 use egui::{
-    Align, Color32, Layout, Rect, Response, Role, Sense, TextStyle, Ui, UiBuilder, Vec2,
-    WidgetInfo, pos2, vec2,
+    Align, Color32, Galley, Id, Layout, Rect, Response, Role, Sense, TextStyle, Ui, UiBuilder,
+    Vec2, WidgetInfo, pos2, vec2,
 };
 
 use super::layout::{APP_BAR_FOLD_W, badge_total};
@@ -15,7 +16,7 @@ use crate::chat::palette::ChatPalette;
 use crate::chat::transcript::DetailLevel;
 use crate::chat::types::Tone;
 use crate::controls::{
-    Segment, State, Toggle, fill_width, focus_ring, kit, medium_font, menu_check_item,
+    Icon, Segment, State, Toggle, fill_width, focus_ring, kit, medium_font, menu_check_item,
     menu_separator, popup_menu, segmented, semibold_font_sized, state_of, text_galley, title_rule,
     whole,
 };
@@ -26,34 +27,104 @@ const TRIGGER_PAD: f32 = 6.0;
 const PART_GAP: f32 = 6.0;
 
 /// The two detail levels with their labels.
-const LEVELS: [(DetailLevel, &str); 2] = [
+pub(super) const LEVELS: [(DetailLevel, &str); 2] = [
     (DetailLevel::Simple, "Simple"),
     (DetailLevel::Detailed, "Detailed"),
 ];
 
+/// Label of the Thinking switch.
+pub(super) const THINKING: &str = "Thinking";
+
+/// A change made with the detail or Thinking switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ViewSwitch {
+    Detail(DetailLevel),
+    Thinking(bool),
+}
+
+/// What the closed view menu shows.
+struct Trigger<'s> {
+    label: &'s str,
+    icon: Option<Icon>,
+    total: Option<(u32, Tone)>,
+    /// The label is painted; a slim trigger without an icon keeps it.
+    text: Option<Arc<Galley>>,
+    width: f32,
+}
+
 impl<V: Clone + PartialEq> ViewMenu<'_, V> {
     /// The picked value when it differs from `selected`.
     pub fn show(self, ui: &mut Ui) -> Option<V> {
-        let (t, m) = kit(ui);
-        let p = ChatPalette::of(ui);
-        let icons = ChatIcons::get(ui.ctx());
-        let current = self.items.iter().find(|i| i.value == self.selected);
+        let trigger = self.trigger(ui, false);
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(trigger.width, target(ui)), Sense::click());
+        self.finish(ui, rect, &response, trigger)
+    }
+
+    /// The trigger under the fixed `id`; `slim` paints its icon, count and caret without the label. Returns a new pick and the trigger's rect.
+    pub(super) fn show_in(&self, ui: &mut Ui, id: Id, slim: bool) -> (Option<V>, Rect) {
+        let trigger = self.trigger(ui, slim);
+        let (_, rect) = ui.allocate_space(vec2(trigger.width, target(ui)));
+        let response = ui.interact(rect, id, Sense::click());
+        let picked = self.finish(ui, rect, &response, trigger);
+        if slim {
+            let label = self.current().map_or("", |i| i.label.as_ref());
+            if !label.is_empty() {
+                response.on_hover_text(label);
+            }
+        }
+        (picked, rect)
+    }
+
+    /// Width of the trigger, with its label or `slim`.
+    pub(super) fn width(&self, ui: &Ui, slim: bool) -> f32 {
+        self.trigger(ui, slim).width
+    }
+
+    fn current(&self) -> Option<&ViewItem<'_, V>> {
+        self.items.iter().find(|i| i.value == self.selected)
+    }
+
+    fn trigger(&self, ui: &Ui, slim: bool) -> Trigger<'_> {
+        let (_, m) = kit(ui);
+        let current = self.current();
         let label = current.map_or("", |i| i.label.as_ref());
         let icon = current.and_then(|i| i.icon);
         let total = badge_total(self.items);
-        let galley = text_galley(ui, label, medium_font(ui, TextStyle::Button));
+        let text = (!slim || icon.is_none())
+            .then(|| text_galley(ui, label, medium_font(ui, TextStyle::Button)));
         let caret = m.icon_sm - 2.0;
-        let mut w = 2.0 * TRIGGER_PAD + galley.size().x + PART_GAP + caret;
+        let mut w = 2.0 * TRIGGER_PAD + PART_GAP + caret;
+        if let Some(galley) = &text {
+            w += galley.size().x;
+        }
         if icon.is_some() {
-            w += m.icon_md + PART_GAP;
+            w += m.icon_md;
+            if text.is_some() {
+                w += PART_GAP;
+            }
         }
         if let Some((n, _)) = total {
             w += PART_GAP + count_width(ui, n);
         }
-        let (rect, response) = ui.allocate_exact_size(vec2(whole(w), target(ui)), Sense::click());
+        Trigger {
+            label,
+            icon,
+            total,
+            text,
+            width: whole(w),
+        }
+    }
+
+    /// Names the trigger, runs its menu and paints it; returns a new pick.
+    fn finish(&self, ui: &Ui, rect: Rect, response: &Response, trigger: Trigger<'_>) -> Option<V> {
+        let (t, m) = kit(ui);
+        let p = ChatPalette::of(ui);
+        let icons = ChatIcons::get(ui.ctx());
+        let label = trigger.label;
         response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, ui.is_enabled(), label));
         let selected = &self.selected;
-        let picked = popup_menu(&response, false, |ui| {
+        let picked = popup_menu(response, false, |ui| {
             let mut picked = None;
             for item in self.items {
                 if view_row(ui, item, item.value == *selected).clicked() {
@@ -64,7 +135,7 @@ impl<V: Clone + PartialEq> ViewMenu<'_, V> {
         })
         .flatten();
         if ui.is_rect_visible(rect) {
-            let (state, focused) = state_of(ui, &response);
+            let (state, focused) = state_of(ui, response);
             let fill = match state {
                 State::Rest => Color32::TRANSPARENT,
                 State::Hovered => t.hover,
@@ -72,18 +143,24 @@ impl<V: Clone + PartialEq> ViewMenu<'_, V> {
             };
             ui.painter().rect_filled(rect, t.radius_sm, fill);
             let cy = rect.center().y;
+            let caret = m.icon_sm - 2.0;
             let mut x = rect.left() + TRIGGER_PAD;
-            if let Some(icon) = icon {
+            if let Some(icon) = trigger.icon {
                 let slot =
                     Rect::from_center_size(pos2(x + m.icon_md / 2.0, cy), Vec2::splat(m.icon_md));
                 icon.paint(ui, slot, m.icon_md, p.text);
-                x = slot.right() + PART_GAP;
+                x = slot.right();
+                if trigger.text.is_some() {
+                    x += PART_GAP;
+                }
             }
-            let text_w = galley.size().x;
-            let y = (cy - galley.size().y / 2.0).round();
-            ui.painter().galley(pos2(x, y), galley, p.text);
-            x += text_w;
-            if let Some((n, tone)) = total {
+            if let Some(galley) = trigger.text {
+                let text_w = galley.size().x;
+                let y = (cy - galley.size().y / 2.0).round();
+                ui.painter().galley(pos2(x, y), galley, p.text);
+                x += text_w;
+            }
+            if let Some((n, tone)) = trigger.total {
                 let right = x + PART_GAP + count_width(ui, n);
                 x = right;
                 paint_count(ui, right, cy, n, count_fill(tone, &p));
@@ -165,8 +242,8 @@ impl<V: Clone + PartialEq, K: Clone + Hash> ChatAppBar<'_, V, K> {
         let Self {
             id_salt,
             view,
-            mut detail,
-            mut thinking,
+            detail,
+            thinking,
             trailing,
         } = self;
         let id = ui.make_persistent_id(id_salt);
@@ -184,7 +261,7 @@ impl<V: Clone + PartialEq, K: Clone + Hash> ChatAppBar<'_, V, K> {
                 .id_salt(id.with("left")),
         );
         leading(&mut left);
-        if let Some(picked) = view.and_then(|v| v.show(&mut left)) {
+        if let Some(picked) = view.and_then(|v| v.show_in(&mut left, id.with("view"), false).0) {
             action = Some(AppBarAction::View(picked));
         }
 
@@ -215,15 +292,28 @@ impl<V: Clone + PartialEq, K: Clone + Hash> ChatAppBar<'_, V, K> {
                     "View options",
                     true,
                 );
-                let picked = popup_menu(&more, false, |ui| {
-                    folded_options(ui, detail.as_deref_mut(), thinking.as_deref_mut())
-                })
-                .flatten();
-                action = action.or(picked);
+                let current = (detail.as_deref().copied(), thinking.as_deref().copied());
+                let picked =
+                    popup_menu(&more, false, |ui| view_rows(ui, current.0, current.1)).flatten();
+                match picked {
+                    Some(ViewSwitch::Detail(level)) => {
+                        if let Some(detail) = detail {
+                            *detail = level;
+                        }
+                        action = action.or(Some(AppBarAction::Detail(level)));
+                    }
+                    Some(ViewSwitch::Thinking(on)) => {
+                        if let Some(thinking) = thinking {
+                            *thinking = on;
+                        }
+                        action = action.or(Some(AppBarAction::Thinking(on)));
+                    }
+                    None => {}
+                }
             }
         } else {
             if let Some(on) = thinking {
-                if Toggle::new(on, "Thinking")
+                if Toggle::new(on, THINKING)
                     .label_left(true)
                     .show(&mut right)
                     .changed()
@@ -245,30 +335,27 @@ impl<V: Clone + PartialEq, K: Clone + Hash> ChatAppBar<'_, V, K> {
 }
 
 /// The detail levels and the Thinking switch as menu rows; returns what changed.
-fn folded_options<V, K>(
+pub(super) fn view_rows(
     ui: &mut Ui,
-    detail: Option<&mut DetailLevel>,
-    thinking: Option<&mut bool>,
-) -> Option<AppBarAction<V, K>> {
+    detail: Option<DetailLevel>,
+    thinking: Option<bool>,
+) -> Option<ViewSwitch> {
     let icons = ChatIcons::get(ui.ctx());
-    let mut action = None;
-    let has_detail = detail.is_some();
+    let mut switch = None;
     if let Some(level) = detail {
         for (value, label) in LEVELS {
-            if menu_check_item(ui, None, label, *level == value).clicked() && *level != value {
-                *level = value;
-                action = Some(AppBarAction::Detail(value));
+            if menu_check_item(ui, None, label, level == value).clicked() && level != value {
+                switch = Some(ViewSwitch::Detail(value));
             }
         }
     }
     if let Some(on) = thinking {
-        if has_detail {
+        if detail.is_some() {
             menu_separator(ui);
         }
-        if menu_check_item(ui, icons.reasoning, "Thinking", *on).clicked() {
-            *on = !*on;
-            action = Some(AppBarAction::Thinking(*on));
+        if menu_check_item(ui, icons.reasoning, THINKING, on).clicked() {
+            switch = Some(ViewSwitch::Thinking(!on));
         }
     }
-    action
+    switch
 }
