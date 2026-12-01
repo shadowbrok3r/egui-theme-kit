@@ -21,6 +21,8 @@ dock = ["dep:egui_dock"]
 data-table = ["dep:egui-data-table"]
 # egui-toast notifications in the kit look (`toast`, the debug panel's toast tester).
 toast = ["dep:egui-toast"]
+# Split panes on egui_tiles: chrome from the tokens, drops from outside the tree, split and close helpers (`tiling`).
+tiles = ["dep:egui_tiles"]
 # eframe's glow renderer, so `init` builds the blur backend from `cc.gl`; also builds the backend on iOS and wasm32.
 glass = ["eframe", "eframe/glow"]
 # Native file dialogs and the user config directory for theme import and export.
@@ -57,6 +59,7 @@ log.workspace = true
 egui_dock = { git = "https://github.com/shadowbrok3r/egui_dock", branch = "egui-037", features = ["serde"], optional = true }
 egui-data-table = { git = "https://github.com/shadowbrok3r/egui-data-table", branch = "egui-037", optional = true }
 egui-toast = { git = "https://github.com/shadowbrok3r/egui-toast", branch = "egui-037", optional = true }
+egui_tiles = { version = "0.18", default-features = false, features = ["serde"], optional = true }
 backdrop-blur-egui = { path = "../backdrop-blur-egui", default-features = false, features = ["grab-pass"], optional = true }
 egui_glow = { workspace = true, optional = true }
 rfd = { version = "0.17", optional = true }
@@ -101,6 +104,10 @@ required-features = ["eframe"]
 [[example]]
 name = "late_store"
 required-features = ["eframe"]
+
+[[example]]
+name = "tiles"
+required-features = ["eframe", "tiles"]
 
 [[example]]
 name = "chat_demo"

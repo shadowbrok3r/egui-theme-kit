@@ -86,6 +86,7 @@
 //! | `chat` | no | shared AI chat widgets in [`chat`]; implies `controls` |
 //! | `chat-json` | no | `chat` plus payload trees through `egui_json_tree` |
 //! | `chat-syntax` | no | `chat` plus syntect code highlighting through `egui_extras` |
+//! | `tiles` | no | split panes on `egui_tiles` in [`tiling`]: chrome from the tokens, drops from outside the tree, split, move and close helpers, and the panel's split-pane preview |
 //!
 //! With `default-features = false` the core remains on egui alone: tokens, metrics, fonts, the widget
 //! theme, presets, saved themes and the debug panel, installed by [`init_ctx`]. With `eframe` the blur
@@ -120,6 +121,8 @@ pub mod store;
 pub mod studio;
 #[cfg(feature = "data-table")]
 pub mod table_style;
+#[cfg(feature = "tiles")]
+pub mod tiling;
 #[cfg(feature = "title-bar-core")]
 pub mod title_bar;
 #[cfg(feature = "toast")]
@@ -214,6 +217,12 @@ pub fn set_density(ctx: &Context, density: Density) {
 #[cfg(feature = "dock")]
 pub fn dock_style(ctx: &Context) -> egui_dock::Style {
     dock_style::style(ctx)
+}
+
+/// The egui_tiles chrome built from the published tokens and metrics.
+#[cfg(feature = "tiles")]
+pub fn tiles_style(ctx: &Context) -> tiling::TilesStyle {
+    tiling::TilesStyle::from_ctx(ctx)
 }
 
 /// Writes the live theme to eframe storage; call from `eframe::App::save`.

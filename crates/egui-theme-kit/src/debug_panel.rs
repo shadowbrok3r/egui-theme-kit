@@ -16,6 +16,11 @@ use egui::{
 #[cfg(feature = "toast")]
 use egui_toast::ToastKind;
 
+#[cfg(feature = "tiles")]
+use super::tiling::{
+    self, PaneAction, PaneHost, Side, TilesOptions, TilesStyle,
+    egui_tiles::{TileId, Tree},
+};
 use super::{
     colors,
     fonts::{self, RichTextExt as _, TextScale},
@@ -39,6 +44,12 @@ const EMA: f32 = 0.05;
 const JSON_BOX_HEIGHT: f32 = 110.0;
 /// Width of one swatch chip.
 const CHIP: Vec2 = vec2(22.0, 14.0);
+/// Most panes the split-pane preview holds.
+#[cfg(feature = "tiles")]
+const SPLIT_MAX: usize = 4;
+/// Smallest half the split-pane preview leaves when it splits a pane.
+#[cfg(feature = "tiles")]
+const SPLIT_MIN_HALF: f32 = 120.0;
 
 #[cfg(feature = "files")]
 static DIALOG_RESULTS: Mutex<Vec<DialogResult>> = Mutex::new(Vec::new());
@@ -211,6 +222,8 @@ struct PanelState {
     gallery: Gallery,
     #[cfg(feature = "picker")]
     picker: Arc<Mutex<super::picker::PickerState>>,
+    #[cfg(feature = "tiles")]
+    split: SplitPreview,
 }
 
 fn store_id() -> Id {
@@ -257,6 +270,8 @@ pub fn show(ctx: &Context) {
         .open(&mut open)
         .default_size(vec2(560.0, 700.0))
         .show(ctx, |ui| contents(ui, &mut state));
+    #[cfg(feature = "tiles")]
+    split_window(ctx, &mut state.split);
     ctx.data_mut(|d| d.insert_temp(state_id(), state));
     if !open {
         set_open(ctx, false);
@@ -309,6 +324,10 @@ fn contents(ui: &mut Ui, state: &mut PanelState) {
             section(ui, "JSON", false, |ui| json_section(ui, &ctx, state));
             #[cfg(feature = "toast")]
             section(ui, "Toast tester", false, toast_section);
+            #[cfg(feature = "tiles")]
+            section(ui, "Split panes", false, |ui| {
+                split_section(ui, &mut state.split)
+            });
         }),
     }
 }
@@ -1024,6 +1043,178 @@ fn toast_section(ui: &mut Ui) {
     });
 }
 
+/// The split-pane preview window and its tree.
+#[cfg(feature = "tiles")]
+#[derive(Clone)]
+struct SplitPreview {
+    open: bool,
+    tree: Tree<u8>,
+    focused: Option<TileId>,
+    next: u8,
+    cards: bool,
+    drop_preview: bool,
+}
+
+#[cfg(feature = "tiles")]
+fn split_tree_id() -> Id {
+    Id::unique("egui_theme_kit.panel.split")
+}
+
+#[cfg(feature = "tiles")]
+impl Default for SplitPreview {
+    fn default() -> Self {
+        let mut tree = tiling::single(split_tree_id(), 1);
+        let first = tree.root;
+        if let Some(second) =
+            first.and_then(|t| tiling::insert_beside(&mut tree, t, Side::Right, 2, 0.5).ok())
+        {
+            let _ = tiling::insert_beside(&mut tree, second, Side::Bottom, 3, 0.5);
+        }
+        Self {
+            open: false,
+            tree,
+            focused: first,
+            next: 4,
+            cards: false,
+            drop_preview: false,
+        }
+    }
+}
+
+/// Numbered panes with a move handle and a close button while several show.
+#[cfg(feature = "tiles")]
+struct PreviewPanes {
+    several: bool,
+}
+
+#[cfg(feature = "tiles")]
+impl PaneHost<u8> for PreviewPanes {
+    fn pane_ui(&mut self, ui: &mut Ui, _tile: TileId, pane: &mut u8) -> PaneAction {
+        let mut action = PaneAction::None;
+        egui::Frame::new()
+            .inner_margin(Metrics::get(ui.ctx()).pad)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if self.several {
+                        let handle = ui
+                            .add(egui::Button::new("Move").sense(Sense::drag()))
+                            .on_hover_text("Drag onto the edge of another pane");
+                        if handle.drag_started() {
+                            action = PaneAction::DragStarted;
+                        }
+                    }
+                    ui.label(RichText::new(format!("Pane {pane}")).semibold());
+                    if self.several && ui.button("Close").clicked() {
+                        action = PaneAction::Close;
+                    }
+                });
+                ui.label(RichText::new("Stock widgets in the kit look.").weak());
+            });
+        action
+    }
+
+    fn title(&mut self, pane: &u8) -> egui::WidgetText {
+        format!("Pane {pane}").into()
+    }
+}
+
+#[cfg(feature = "tiles")]
+fn split_section(ui: &mut Ui, split: &mut SplitPreview) {
+    ui.label(
+        RichText::new("egui_tiles split panes in the kit chrome, from the current tokens.").weak(),
+    );
+    ui.checkbox(&mut split.open, "Preview window");
+}
+
+/// Draws the split-pane preview window while it is open.
+#[cfg(feature = "tiles")]
+fn split_window(ctx: &Context, split: &mut SplitPreview) {
+    if !split.open {
+        return;
+    }
+    let mut open = true;
+    Window::new("Split panes")
+        .id(Id::unique("egui_theme_kit.panel.split_window"))
+        .open(&mut open)
+        .default_size(vec2(520.0, 320.0))
+        .show(ctx, |ui| split_preview(ui, split));
+    split.open = open;
+}
+
+/// Splits the focused pane of the preview, or its first pane, while it has room.
+#[cfg(feature = "tiles")]
+fn split_focused(split: &mut SplitPreview) {
+    if tiling::pane_count(&split.tree) >= SPLIT_MAX {
+        return;
+    }
+    let panes = tiling::visible_panes(&split.tree);
+    let target = split
+        .focused
+        .and_then(|f| panes.iter().find(|(t, _)| *t == f))
+        .or(panes.first())
+        .copied();
+    let Some((target, rect)) = target else {
+        return;
+    };
+    let side = tiling::open_side(rect, SPLIT_MIN_HALF);
+    if let Ok(tile) = tiling::insert_beside(&mut split.tree, target, side, split.next, 0.5) {
+        split.focused = Some(tile);
+        split.next = split.next.wrapping_add(1);
+    }
+}
+
+/// The toolbar and tree of the split-pane preview.
+#[cfg(feature = "tiles")]
+fn split_preview(ui: &mut Ui, split: &mut SplitPreview) {
+    let count = tiling::pane_count(&split.tree);
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut split.cards, "Cards");
+        ui.checkbox(&mut split.drop_preview, "Drop preview");
+        if ui
+            .add_enabled(count < SPLIT_MAX, egui::Button::new("Split"))
+            .clicked()
+        {
+            split_focused(split);
+        }
+        if ui.button("Reset").clicked() {
+            *split = SplitPreview {
+                open: split.open,
+                cards: split.cards,
+                drop_preview: split.drop_preview,
+                ..SplitPreview::default()
+            };
+        }
+        ui.label(RichText::new(format!("{count} / {SPLIT_MAX} panes")).weak());
+    });
+    ui.separator();
+    let ctx = ui.ctx().clone();
+    let style = if split.cards {
+        TilesStyle::cards(&ctx)
+    } else {
+        TilesStyle::from_ctx(&ctx)
+    };
+    let options = TilesOptions {
+        style: Some(style),
+        focused: split.focused,
+        ..TilesOptions::default()
+    };
+    let mut host = PreviewPanes { several: count > 1 };
+    let response = tiling::show(ui, &mut split.tree, &mut host, &options);
+    if let Some(tile) = response.pressed.or(response.moved.map(|(tile, _)| tile)) {
+        split.focused = Some(tile);
+    }
+    let order = tiling::panes_in_order(&split.tree);
+    if split.focused.is_none_or(|f| !order.contains(&f)) {
+        split.focused = order.first().copied();
+    }
+    if split.drop_preview
+        && let Some((_, rect)) = tiling::visible_panes(&split.tree).first()
+    {
+        let preview = tiling::preview_rect(*rect, Side::Right);
+        tiling::paint_drop_preview(ui.painter(), &style, Some(*rect), preview);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1241,6 +1432,40 @@ mod tests {
         record_frame_cpu(&ctx, Some(0.004));
         let stats = ctx.data(|d| d.get_temp::<FrameStats>(stats_id())).unwrap();
         assert!((stats.frame_ms - 4.0).abs() < 0.01);
+    }
+
+    #[cfg(feature = "tiles")]
+    #[test]
+    fn the_split_pane_preview_draws_under_every_density_and_stops_at_its_limit() {
+        let ctx = themed_context();
+        set_open(&ctx, true);
+        select_tab(&ctx, Tab::Tools);
+        ctx.data_mut(|d| {
+            let state = d.get_temp_mut_or_default::<PanelState>(state_id());
+            state.split.open = true;
+            state.split.drop_preview = true;
+        });
+        for density in Density::ALL {
+            presets::set_density(&ctx, density);
+            frame(&ctx);
+            frame(&ctx);
+        }
+        let mut split = ctx
+            .data(|d| d.get_temp::<PanelState>(state_id()))
+            .expect("the panel keeps its state")
+            .split;
+        assert!(split.open);
+        let panes = tiling::visible_panes(&split.tree);
+        assert_eq!(panes.len(), 3, "the preview lays out three panes");
+        assert_eq!(split.focused, Some(panes[0].0));
+        split_focused(&mut split);
+        assert_eq!(tiling::pane_count(&split.tree), SPLIT_MAX);
+        split_focused(&mut split);
+        assert_eq!(
+            tiling::pane_count(&split.tree),
+            SPLIT_MAX,
+            "the preview stops at its limit"
+        );
     }
 
     #[cfg(feature = "toast")]

@@ -173,6 +173,33 @@ fn dock_chrome_builds_from_the_tokens_for_every_preset_and_density() {
     }
 }
 
+#[cfg(feature = "tiles")]
+#[test]
+fn tiles_chrome_builds_from_the_tokens_for_every_preset_and_density() {
+    let ctx = context();
+    for preset in MATCHABLE_PRESETS {
+        apply_preset(&ctx, preset);
+        for density in Density::ALL {
+            set_density(&ctx, density);
+            let tiles = super::tiles_style(&ctx);
+            let t = Tokens::get(&ctx);
+            let m = Metrics::for_density(density);
+            let pad = (tiles.tab_bar_h - m.control_h) * 0.5;
+            assert!(pad > 0.0, "{} at {density:?}", preset.as_str());
+            assert_eq!(tiles.tab_bar_h - 2.0 * pad, m.control_h);
+            assert_eq!(
+                tiles.drop_fill,
+                t.primary.gamma_multiply(0.22),
+                "{}",
+                preset.as_str()
+            );
+            assert_eq!(tiles.divider.color, t.separator);
+            assert_eq!(tiles.focus.color, t.primary_border);
+            assert_eq!(super::tiling::TilesStyle::cards(&ctx).pane_fill, t.raised);
+        }
+    }
+}
+
 #[test]
 fn leaving_and_returning_to_the_default_preset_restores_the_published_look() {
     let ctx = context();
@@ -194,6 +221,9 @@ const THEMED: &[&str] = &[
     "dock_style.rs",
     "kit.rs",
     "table_style.rs",
+    "tiling/behavior.rs",
+    "tiling/drop.rs",
+    "tiling/style.rs",
     "toast.rs",
     "widget_theme.rs",
 ];
@@ -210,6 +240,12 @@ const NEUTRAL: &[&str] = &[
     "metrics.rs",
     "saved.rs",
     "table_style.rs",
+    "tiling/behavior.rs",
+    "tiling/drop.rs",
+    "tiling/edit.rs",
+    "tiling/mod.rs",
+    "tiling/style.rs",
+    "tiling/tests.rs",
     "toast.rs",
     "tokens.rs",
     "widget_theme.rs",
@@ -315,4 +351,37 @@ fn core_sources_name_no_application() {
             panic!("{name} mentions {:?}", hit.as_str());
         }
     }
+}
+
+/// Modules whose strings carry no arrow or symbol glyphs.
+const GLYPH_FREE: &[&str] = &[
+    "tiling/behavior.rs",
+    "tiling/drop.rs",
+    "tiling/edit.rs",
+    "tiling/mod.rs",
+    "tiling/style.rs",
+];
+
+#[test]
+fn split_pane_strings_have_no_symbol_glyphs() {
+    let mut hits = Vec::new();
+    for name in GLYPH_FREE {
+        let text = fs::read_to_string(source_root().join(name))
+            .unwrap_or_else(|e| panic!("cannot read {name}: {e}"));
+        for (i, line) in production_part(&text).lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            for c in line.chars() {
+                if matches!(c as u32, 0x2190..=0x2BFF | 0x1F000..=0x1FAFF) {
+                    hits.push(format!("{name}:{}: U+{:04X}", i + 1, c as u32));
+                }
+            }
+        }
+    }
+    assert!(
+        hits.is_empty(),
+        "symbol glyphs in strings:\n{}",
+        hits.join("\n")
+    );
 }
