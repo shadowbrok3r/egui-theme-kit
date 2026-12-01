@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use egui::{
-    CentralPanel, Context, Event, Id, Modifiers, PointerButton, Pos2, RawInput, Rect, Ui, Vec2,
-    WidgetText, pos2, vec2,
+    CentralPanel, Color32, Context, Event, Id, LayerId, Modifiers, Order, PointerButton, Pos2,
+    RawInput, Rect, Shape, Stroke, Ui, Vec2, WidgetText, epaint::RectShape, pos2, vec2,
 };
 use egui_tiles::{Behavior, Container, ContainerKind, LinearDir, Tile, TileId, Tree, UiResponse};
 
@@ -58,16 +58,87 @@ impl PaneHost<&'static str> for Host {
     }
 }
 
-fn frame(ctx: &Context, events: Vec<Event>, mut f: impl FnMut(&mut Ui)) {
+/// Shapes painted in one frame, in paint order.
+struct Painted(Vec<Shape>);
+
+impl Painted {
+    /// Rect shapes, in paint order.
+    fn rects(&self) -> impl Iterator<Item = &RectShape> {
+        self.0.iter().filter_map(|shape| match shape {
+            Shape::Rect(rect) => Some(rect),
+            _ => None,
+        })
+    }
+
+    /// Rects filled with `fill`.
+    fn fills(&self, fill: Color32) -> Vec<Rect> {
+        self.rects()
+            .filter(|r| r.fill == fill)
+            .map(|r| r.rect)
+            .collect()
+    }
+
+    /// Whether `rect` was outlined with `stroke`.
+    fn outlines(&self, rect: Rect, stroke: Stroke) -> bool {
+        self.rects().any(|r| r.rect == rect && r.stroke == stroke)
+    }
+
+    /// Paint position of the first `rect` filled with `fill`.
+    fn filled_at(&self, rect: Rect, fill: Color32) -> Option<usize> {
+        self.0
+            .iter()
+            .position(|shape| matches!(shape, Shape::Rect(r) if r.rect == rect && r.fill == fill))
+    }
+
+    /// Paint position of the last text drawn inside `rect`.
+    fn last_text_in(&self, rect: Rect) -> Option<usize> {
+        self.0.iter().rposition(
+            |shape| matches!(shape, Shape::Text(t) if rect.contains_rect(t.visual_bounding_rect())),
+        )
+    }
+}
+
+/// Appends `shape` to `out`, unpacking nested lists in paint order.
+fn flatten(shape: Shape, out: &mut Vec<Shape>) {
+    match shape {
+        Shape::Vec(nested) => nested.into_iter().for_each(|shape| flatten(shape, out)),
+        shape => out.push(shape),
+    }
+}
+
+/// Runs one frame of `f` in a central panel and returns what it painted.
+fn paint(ctx: &Context, events: Vec<Event>, mut f: impl FnMut(&mut Ui)) -> Painted {
     let input = RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
         events,
         ..Default::default()
     };
-    ctx.run_ui(input, |ui| {
+    let mut output = ctx.run_ui(input, |ui| {
         CentralPanel::default().show(ui, |ui| f(ui));
+    });
+    let mut shapes = Vec::new();
+    for clipped in std::mem::take(&mut output.shapes) {
+        flatten(clipped.shape, &mut shapes);
+    }
+    output.drop_without_applying_deltas();
+    Painted(shapes)
+}
+
+fn frame(ctx: &Context, events: Vec<Event>, f: impl FnMut(&mut Ui)) {
+    paint(ctx, events, f);
+}
+
+/// One frame of `tree` drawn through `host` with `options`; returns what it painted.
+fn paint_tree(
+    ctx: &Context,
+    tree: &mut Tree<&'static str>,
+    host: &mut Host,
+    options: &TilesOptions,
+    events: Vec<Event>,
+) -> Painted {
+    paint(ctx, events, |ui| {
+        let _ = show(ui, tree, host, options);
     })
-    .drop_without_applying_deltas();
 }
 
 fn press(pos: Pos2, pressed: bool) -> Event {
@@ -609,6 +680,132 @@ fn a_full_tree_refuses_splits_but_takes_centre_drops() {
     assert_eq!(pane_count(&tree), MAX);
 }
 
+/// A layer drawn above the tree.
+#[derive(Clone, Copy, Debug)]
+enum Cover {
+    Area,
+    Window,
+    Popup,
+}
+
+impl Cover {
+    /// Draws the cover over a square around `at`.
+    fn show(self, ctx: &Context, at: Pos2) {
+        let corner = at - vec2(40.0, 40.0);
+        let body = |ui: &mut Ui| {
+            ui.allocate_space(vec2(120.0, 120.0));
+        };
+        match self {
+            Self::Area => {
+                egui::Area::new(Id::unique("cover_area"))
+                    .order(Order::Foreground)
+                    .fixed_pos(corner)
+                    .show(ctx, body);
+            }
+            Self::Window => {
+                egui::Window::new("Cover").fixed_pos(corner).show(ctx, body);
+            }
+            Self::Popup => {
+                egui::Popup::new(
+                    Id::unique("cover_popup"),
+                    ctx.clone(),
+                    corner,
+                    LayerId::background(),
+                )
+                .open(true)
+                .show(body);
+            }
+        }
+    }
+}
+
+/// What a `Doc` pressed and released at one point did.
+struct Released {
+    /// Drop previews painted on the press and release frames.
+    previews: Vec<Rect>,
+    /// What `accept_drop` handed back on the release frame.
+    got: Option<(Arc<Doc>, DropTarget)>,
+    /// Whether the payload was still in flight after the release frame's `accept_drop`.
+    left: bool,
+}
+
+/// Presses and releases a `Doc` at `pos`, drawing `cover` before the tree in both frames.
+fn release_doc(
+    ctx: &Context,
+    tree: &mut Tree<&'static str>,
+    pos: Pos2,
+    cover: Option<Cover>,
+) -> Released {
+    let mut host = Host::default();
+    let options = TilesOptions::default();
+    let style = TilesStyle::from_ctx(ctx);
+    let (mut got, mut left, mut previews) = (None, false, Vec::new());
+    for (events, start) in [
+        (vec![Event::PointerMoved(pos), press(pos, true)], true),
+        (vec![press(pos, false)], false),
+    ] {
+        let painted = paint(ctx, events, |ui| {
+            if start {
+                egui::DragAndDrop::set_payload(ui.ctx(), Doc(1));
+            }
+            if let Some(cover) = cover {
+                cover.show(ui.ctx(), pos);
+            }
+            let _ = show(ui, tree, &mut host, &options);
+            got = accept_drop::<Doc, _>(ui, tree, &style, &DropOptions::default(), |_, _| true);
+            left = egui::DragAndDrop::has_any_payload(ui.ctx());
+        });
+        previews.extend(painted.fills(style.drop_fill));
+    }
+    Released {
+        previews,
+        got,
+        left,
+    }
+}
+
+#[test]
+fn drops_over_a_popup_area_or_window_above_the_tree_are_left_alone() {
+    for cover in [Cover::Area, Cover::Window, Cover::Popup] {
+        let ctx = Context::default();
+        let (mut tree, _, b) = pair("covered");
+        let rb = laid_out(&ctx, &mut tree, b);
+        let pos = pos2(rb.left() + 30.0, rb.center().y);
+        let preview = preview_rect(rb, Side::Left);
+
+        let open = release_doc(&ctx, &mut tree, pos, None);
+        assert_eq!(
+            open.previews,
+            vec![preview, preview],
+            "{cover:?}: an open pane previews the drop"
+        );
+        assert_eq!(
+            open.got.map(|(_, t)| (t.tile, t.side)),
+            Some((b, Side::Left)),
+            "{cover:?}: an open pane takes the drop"
+        );
+
+        let mut host = Host::default();
+        for _ in 0..2 {
+            frame(&ctx, vec![], |ui| {
+                cover.show(ui.ctx(), pos);
+                let _ = show(ui, &mut tree, &mut host, &TilesOptions::default());
+            });
+        }
+        let covered = release_doc(&ctx, &mut tree, pos, Some(cover));
+        assert!(
+            covered.previews.is_empty(),
+            "{cover:?}: previews under the cover {:?}",
+            covered.previews
+        );
+        assert!(
+            covered.got.is_none(),
+            "{cover:?}: no drop lands under the cover"
+        );
+        assert!(covered.left, "{cover:?}: the payload stays for the cover");
+    }
+}
+
 #[test]
 fn pane_count_counts_the_panes_reachable_from_the_root() {
     let (mut tree, a, b) = pair("count");
@@ -885,6 +1082,182 @@ fn a_pane_released_on_itself_stays_put() {
     assert_eq!(moved, None);
     assert_eq!(children(&tree, root(&tree)), vec![a, b]);
     assert!(!egui::DragAndDrop::has_any_payload(&ctx));
+}
+
+/// One frame of `tree` with `tile` focused and asking to drag under card chrome; returns the paint and the pane drag in flight.
+fn focused_drag(
+    ctx: &Context,
+    tree: &mut Tree<&'static str>,
+    tile: TileId,
+) -> (Painted, Option<PaneDrag>) {
+    let mut host = Host {
+        action: Some((tile, PaneAction::DragStarted)),
+        ..Host::default()
+    };
+    let options = TilesOptions {
+        style: Some(TilesStyle::cards(ctx)),
+        focused: Some(tile),
+        ..TilesOptions::default()
+    };
+    let painted = paint_tree(ctx, tree, &mut host, &options, vec![]);
+    (
+        painted,
+        egui::DragAndDrop::payload::<PaneDrag>(ctx).map(|d| *d),
+    )
+}
+
+#[test]
+fn a_detached_pane_gives_a_lone_root_no_chrome_and_no_drag() {
+    let ctx = Context::default();
+    let style = TilesStyle::cards(&ctx);
+    let (mut tree, a, b) = pair("chrome");
+    let ra = laid_out(&ctx, &mut tree, a);
+    let rb = tree.tiles.rect(b).unwrap();
+    let (painted, drag) = focused_drag(&ctx, &mut tree, a);
+    let fills = painted.fills(style.pane_fill);
+    assert!(
+        fills.contains(&ra) && fills.contains(&rb),
+        "two panes get fills: {fills:?}"
+    );
+    assert!(
+        painted.outlines(ra, style.focus),
+        "the focused pane is outlined"
+    );
+    assert_eq!(
+        drag,
+        Some(PaneDrag {
+            tree: tree.id(),
+            tile: a
+        })
+    );
+
+    let ctx = Context::default();
+    let mut lone = single(Id::unique("lone_chrome"), "a");
+    let a = root(&lone);
+    let ra = laid_out(&ctx, &mut lone, a);
+    let _detached = lone.tiles.insert_pane("y");
+    assert_eq!((lone.tiles.len(), pane_count(&lone)), (2, 1));
+    let (painted, drag) = focused_drag(&ctx, &mut lone, a);
+    assert!(
+        !painted.fills(style.pane_fill).contains(&ra),
+        "a lone root gets no fill"
+    );
+    assert!(
+        !painted.outlines(ra, style.focus),
+        "a lone root gets no focus outline"
+    );
+    assert_eq!(drag, None, "a lone root starts no pane drag");
+}
+
+#[test]
+fn a_kit_pane_drag_covers_the_dragged_pane_until_it_ends() {
+    for cards in [false, true] {
+        let ctx = Context::default();
+        let (name, style) = if cards {
+            ("cards", TilesStyle::cards(&ctx))
+        } else {
+            ("flat", TilesStyle::from_ctx(&ctx))
+        };
+        let options = TilesOptions {
+            style: Some(style),
+            ..TilesOptions::default()
+        };
+        let (mut tree, a, b) = pair("dragged_cover");
+        let mut host = Host::default();
+        let ra = laid_out(&ctx, &mut tree, a);
+        let over = tree.tiles.rect(b).unwrap().center();
+        let start = ra.center();
+        host.action = Some((a, PaneAction::DragStarted));
+        let events = vec![Event::PointerMoved(start), press(start, true)];
+        paint_tree(&ctx, &mut tree, &mut host, &options, events);
+        host.action = None;
+        let events = vec![Event::PointerMoved(over)];
+        let dragging = paint_tree(&ctx, &mut tree, &mut host, &options, events);
+        assert_eq!(
+            dragging.fills(style.dragged_cover),
+            vec![ra],
+            "{name}: the dragged pane is covered"
+        );
+        let cover = dragging.filled_at(ra, style.dragged_cover).unwrap();
+        let label = dragging
+            .last_text_in(ra)
+            .expect("the dragged pane draws its label");
+        assert!(
+            label < cover,
+            "{name}: the cover lies over the pane's label: label {label}, cover {cover}"
+        );
+        if cards {
+            let card = dragging
+                .filled_at(ra, style.pane_fill)
+                .expect("the dragged pane is a card");
+            assert!(
+                card < cover,
+                "{name}: the cover lies over the card: card {card}, cover {cover}"
+            );
+        }
+        let events = vec![press(over, false)];
+        paint_tree(&ctx, &mut tree, &mut host, &options, events);
+        let after = paint_tree(&ctx, &mut tree, &mut host, &options, vec![]);
+        assert!(
+            after.fills(style.dragged_cover).is_empty(),
+            "{name}: the cover ends with the drag"
+        );
+    }
+}
+
+#[test]
+fn a_pane_drag_previews_no_drop_on_itself_or_on_a_centre() {
+    let ctx = Context::default();
+    let (mut tree, a, b) = pair("self_preview");
+    let mut host = Host::default();
+    let options = TilesOptions {
+        drop: DropOptions {
+            center: true,
+            ..DropOptions::default()
+        },
+        ..TilesOptions::default()
+    };
+    let style = TilesStyle::from_ctx(&ctx);
+    let ra = laid_out(&ctx, &mut tree, a);
+    let rb = tree.tiles.rect(b).unwrap();
+    let own_edge = pos2(ra.left() + 5.0, ra.center().y);
+    let edge = pos2(rb.right() - 5.0, rb.center().y);
+    for (pos, want) in [
+        (own_edge, (a, Side::Left)),
+        (edge, (b, Side::Right)),
+        (rb.center(), (b, Side::Center)),
+    ] {
+        let target = drop_target(&tree, pos, style.gap, &options.drop);
+        assert_eq!(target.map(|t| (t.tile, t.side)), Some(want));
+    }
+    let start = ra.center();
+    host.action = Some((a, PaneAction::DragStarted));
+    let events = vec![Event::PointerMoved(start), press(start, true)];
+    paint_tree(&ctx, &mut tree, &mut host, &options, events);
+    host.action = None;
+    let mut previews_at = |pos: Pos2| {
+        let events = vec![Event::PointerMoved(pos)];
+        paint_tree(&ctx, &mut tree, &mut host, &options, events).fills(style.drop_fill)
+    };
+    assert!(
+        previews_at(own_edge).is_empty(),
+        "no preview over the dragged pane"
+    );
+    assert_eq!(
+        previews_at(edge),
+        vec![preview_rect(rb, Side::Right)],
+        "another pane's edge previews the move"
+    );
+    assert!(
+        previews_at(rb.center()).is_empty(),
+        "no preview over a centre"
+    );
+    let mut moved = None;
+    frame(&ctx, vec![press(rb.center(), false)], |ui| {
+        moved = show(ui, &mut tree, &mut host, &options).moved;
+    });
+    assert_eq!(moved, None, "a centre release moves nothing");
+    assert_eq!(children(&tree, root(&tree)), vec![a, b]);
 }
 
 #[test]
