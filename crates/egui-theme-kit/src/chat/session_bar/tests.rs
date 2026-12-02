@@ -1108,6 +1108,7 @@ struct Chrome {
     buttons: Vec<BarButton<'static, &'static str>>,
     close: bool,
     drag: bool,
+    one_row: bool,
 }
 
 impl Chrome {
@@ -1120,6 +1121,7 @@ impl Chrome {
             buttons: buttons(),
             close: false,
             drag: false,
+            one_row: false,
         }
     }
 
@@ -1136,6 +1138,7 @@ impl Chrome {
             .detail(DetailLevel::Simple)
             .thinking(true)
             .drag_handle(self.drag)
+            .one_row(self.one_row)
             .view(ViewMenu::new(0, &self.views));
         if self.close {
             bar = bar.closable(CLOSE_TIP);
@@ -2288,4 +2291,355 @@ fn rows_kept_out_of_dragging_still_open_and_the_rest_still_drag() {
     let row = rect_of_id(&ctx, row_id(list.get(), &101_u32));
     click(&ctx, 400.0, row.center(), draw);
     assert_eq!(*actions.borrow(), vec![SessionListAction::Open(101)]);
+}
+
+/// A card in a pane beside others: view menu, status, title, jump, tool calls, More and close, no drawer button.
+fn pane_card(one_row: bool) -> Chrome {
+    Chrome {
+        leading: Vec::new(),
+        close: true,
+        drag: true,
+        one_row,
+        ..Chrome::new()
+    }
+}
+
+/// Where a settled card drew its title row's parts.
+struct Laid {
+    card: Rect,
+    view: Rect,
+    status: Rect,
+    title: Rect,
+    /// The jump group's left edge, its label included.
+    jump: f32,
+    prev: Rect,
+    next: Rect,
+    tools: Rect,
+    more: Rect,
+    close: Rect,
+}
+
+impl Laid {
+    fn of(ctx: &Context, chrome: &Chrome, width: f32) -> Self {
+        let (texts, id, response) = settle(ctx, chrome, width, false);
+        let at = |part| rect_of_id(ctx, part);
+        let prev = at(id.with("nav_prev"));
+        let label = texts.iter().find(|(t, _)| t == "Your messages");
+        Self {
+            card: response.rect,
+            view: at(id.with("view")),
+            status: at(id.with("status")),
+            title: at(id.with("title")),
+            jump: label.map_or(prev.left(), |(_, r)| r.left().min(prev.left())),
+            prev,
+            next: at(id.with("nav_next")),
+            tools: at(id.with(("trail", 0))),
+            more: at(id.with("more")),
+            close: at(id.with("close")),
+        }
+    }
+
+    /// Whether every part sits on the title's row.
+    fn one_row(&self) -> bool {
+        let y = self.title.center().y;
+        [
+            self.view,
+            self.status,
+            self.prev,
+            self.next,
+            self.tools,
+            self.more,
+            self.close,
+        ]
+        .iter()
+        .all(|r| r.y_range().contains(y))
+    }
+
+    /// Whether the chrome sits on a row above the title and the jump beside the title.
+    fn split(&self) -> bool {
+        [self.view, self.tools, self.more, self.close]
+            .iter()
+            .all(|r| r.bottom() <= self.title.top())
+            && self.next.y_range().contains(self.title.center().y)
+    }
+
+    /// Room between the status and the jump the title row leaves the title.
+    fn title_room(&self, gap: f32) -> f32 {
+        self.jump - self.status.right() - 2.0 * gap
+    }
+}
+
+#[test]
+fn a_one_row_card_keeps_its_chrome_beside_the_title_down_to_three_control_heights() {
+    let m = metrics::Metrics::for_density(Density::Regular);
+    let (min, step) = (3.0 * m.control_h, 4.0);
+    let one_h = m.control_h + 2.0 * m.gap.y;
+    let two_h = 2.0 * m.control_h + (m.gap.y / 2.0).round() + 2.0 * m.gap.y;
+    let (ctx, plain_ctx) = (context(), context());
+    let (card, plain) = (pane_card(true), pane_card(false));
+    let mut first = None;
+    let mut width = 300.0;
+    while width <= 700.0 {
+        let laid = Laid::of(&ctx, &card, width);
+        let compact = BarLayout::for_width(laid.card.width(), m.control_h).compact();
+        assert!(
+            laid.one_row() != laid.split(),
+            "{width}: neither one row nor split"
+        );
+        if laid.split() {
+            assert!(
+                first.is_none(),
+                "{width}: the card splits again after one row from {first:?}"
+            );
+            if compact {
+                assert!(
+                    (laid.card.height() - two_h).abs() < 0.5,
+                    "{width}: {}",
+                    laid.card.height()
+                );
+            }
+            width += step;
+            continue;
+        }
+        first.get_or_insert(width);
+        let order = [
+            laid.view,
+            laid.status,
+            laid.title,
+            laid.prev,
+            laid.next,
+            laid.tools,
+            laid.more,
+            laid.close,
+        ];
+        for pair in order.windows(2) {
+            assert!(
+                pair[0].right() <= pair[1].left() + 0.5,
+                "{width}: {:?} overlaps {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert!(
+            laid.card.contains_rect(laid.view) && laid.card.contains_rect(laid.close),
+            "{width}: the chrome is cut by the card {:?}",
+            laid.card
+        );
+        assert!(
+            laid.title_room(m.gap.x) >= min - 0.5,
+            "{width}: the title gets {}",
+            laid.title_room(m.gap.x)
+        );
+        if compact {
+            assert!(
+                (laid.card.height() - one_h).abs() < 0.5,
+                "{width}: one row is {} tall",
+                laid.card.height()
+            );
+        }
+        width += step;
+    }
+    let first = first.expect("the card never fits one row");
+    let at = Laid::of(&ctx, &card, first);
+    assert!(
+        at.title_room(m.gap.x) < min + step + 1.0,
+        "the card stayed split while its title had {} points",
+        at.title_room(m.gap.x)
+    );
+    assert!(
+        Laid::of(&plain_ctx, &plain, first).split(),
+        "a card not kept to one row already fits one row at {first}"
+    );
+    let full = rect_of(&settle(&ctx, &card, 900.0, false).0, TITLE).width();
+    let cut = rect_of(&settle(&ctx, &card, first, false).0, TITLE).width();
+    assert!(
+        cut < full - 1.0,
+        "the title is not cut short at {first}: {cut} of {full}"
+    );
+}
+
+#[test]
+fn the_view_menu_keeps_its_label_on_one_row_when_the_title_keeps_its_room() {
+    let m = metrics::Metrics::for_density(Density::Regular);
+    let ctx = context();
+    let card = pane_card(true);
+    let mut labelled = None;
+    let mut width = 300.0;
+    while width <= 700.0 && labelled.is_none() {
+        let (texts, _, _) = settle(&ctx, &card, width, false);
+        let laid = Laid::of(&ctx, &card, width);
+        if laid.one_row() && has(&texts, "Chats") {
+            labelled = Some((width, laid.title_room(m.gap.x)));
+        }
+        width += 4.0;
+    }
+    let (width, room) = labelled.expect("the view menu never shows its label on one row");
+    assert!(
+        room >= 3.0 * m.control_h - 0.5,
+        "the label took the title's room at {width}: {room}"
+    );
+}
+
+/// Leading content of the sample app bars: a drawer button.
+const DRAWER: &str = "Drawer";
+
+/// Draws an app bar with a drawer button, the view menu and a close button; with a drag handle when `drag`.
+fn handle_bar(
+    ui: &mut Ui,
+    views: &[ViewItem<'static, u8>],
+    drag: bool,
+) -> AppBarResponse<u8, &'static str> {
+    let close = [BarButton::new("close", icons::X, CLOSE_TIP)];
+    ChatAppBar::new("app")
+        .view(ViewMenu::new(0, views))
+        .trailing(&close)
+        .drag_handle(drag)
+        .show_response(ui, |ui| {
+            let _ = ui.button(DRAWER);
+        })
+}
+
+/// Presses at `from`, moves by each of `steps`, then releases; returns the app bar's responses.
+fn drag_app_bar(
+    ctx: &Context,
+    views: &[ViewItem<'static, u8>],
+    drag: bool,
+    from: Pos2,
+    steps: &[egui::Vec2],
+) -> Vec<AppBarResponse<u8, &'static str>> {
+    let mut out = Vec::new();
+    let mut run = |events: Vec<Event>| {
+        frame(ctx, 600.0, events, |ui| {
+            out.push(handle_bar(ui, views, drag))
+        });
+    };
+    run(vec![Event::PointerMoved(from), press(from, true)]);
+    for step in steps {
+        run(vec![Event::PointerMoved(from + *step)]);
+    }
+    let last = from + steps.last().copied().unwrap_or_default();
+    run(vec![press(last, false)]);
+    run(Vec::new());
+    out
+}
+
+/// The app bar's parts once settled: drawer, view trigger, close and a bare point between them.
+fn handle_bar_parts(ctx: &Context, views: &[ViewItem<'static, u8>], drag: bool) -> [Rect; 4] {
+    let mut texts = Vec::new();
+    let mut id = None;
+    for _ in 0..3 {
+        texts = frame(ctx, 600.0, Vec::new(), |ui| {
+            id = Some(ui.make_persistent_id(IdSalt::new("app")));
+            let _ = handle_bar(ui, views, drag);
+        });
+    }
+    let id = id.expect("the frame ran");
+    let view = rect_of_id(ctx, id.with("view"));
+    let close = rect_of_id(ctx, id.with(("button", 0)));
+    let bare = Rect::from_center_size(
+        Pos2::new((view.right() + close.left()) / 2.0, view.center().y),
+        vec2(2.0, 2.0),
+    );
+    [rect_of(&texts, DRAWER), view, close, bare]
+}
+
+#[test]
+fn an_app_bar_with_a_drag_handle_drags_from_its_background_and_never_from_its_controls() {
+    let views = views();
+    let ctx = context();
+    let [drawer, view, close, bare] = handle_bar_parts(&ctx, &views, true);
+    let steps = [vec2(3.0, 0.0), vec2(20.0, 2.0), vec2(40.0, 4.0)];
+    let out = drag_app_bar(&ctx, &views, true, bare.center(), &steps);
+    assert_eq!(out.iter().filter(|r| r.drag_started).count(), 1, "{out:?}");
+    assert!(out.iter().all(|r| r.action.is_none() && !r.clicked));
+    for (name, part) in [("drawer", drawer), ("view menu", view), ("close", close)] {
+        let out = drag_app_bar(&ctx, &views, true, part.center(), &steps);
+        assert!(
+            out.iter().all(|r| !r.drag_started),
+            "a press on the {name} dragged the bar: {out:?}"
+        );
+    }
+    let mut out = Vec::new();
+    click(&ctx, 600.0, bare.center(), |ui| {
+        out.push(handle_bar(ui, &views, true))
+    });
+    assert!(out.iter().any(|r| r.clicked), "{out:?}");
+    assert!(out.iter().all(|r| !r.drag_started && r.action.is_none()));
+    let mut out = Vec::new();
+    click(&ctx, 600.0, close.center(), |ui| {
+        out.push(handle_bar(ui, &views, true))
+    });
+    let actions: Vec<_> = out.iter().filter_map(|r| r.action.clone()).collect();
+    assert_eq!(actions, vec![AppBarAction::Button("close")]);
+    let row = out.last().expect("the frame ran").rect;
+    assert!(
+        row.contains_rect(view) && row.contains_rect(close),
+        "{row:?}"
+    );
+}
+
+#[test]
+fn an_app_bar_without_a_drag_handle_lays_out_as_before_and_never_drags() {
+    let views = views();
+    let (ctx, plain) = (context(), context());
+    let parts = handle_bar_parts(&ctx, &views, false);
+    let mut before = None;
+    for _ in 0..3 {
+        frame(&plain, 600.0, Vec::new(), |ui| {
+            let close = [BarButton::new("close", icons::X, CLOSE_TIP)];
+            let _ = ChatAppBar::new("app")
+                .view(ViewMenu::new(0, &views))
+                .trailing(&close)
+                .show(ui, |ui| {
+                    let _ = ui.button(DRAWER);
+                });
+            before = Some(ui.make_persistent_id(IdSalt::new("app")));
+        });
+    }
+    let id = before.expect("the frame ran");
+    assert_eq!(rect_of_id(&plain, id.with("view")), parts[1]);
+    assert_eq!(rect_of_id(&plain, id.with(("button", 0))), parts[2]);
+    let steps = [vec2(3.0, 0.0), vec2(20.0, 2.0), vec2(40.0, 4.0)];
+    let out = drag_app_bar(&ctx, &views, false, parts[3].center(), &steps);
+    assert!(out.iter().all(|r| !r.drag_started && !r.clicked), "{out:?}");
+}
+
+#[test]
+fn the_drag_ghost_paints_its_title_beside_the_pointer_above_the_page() {
+    let ctx = context();
+    let at = Pos2::new(120.0, 80.0);
+    let draw = |ui: &mut Ui| {
+        crate::chat::paint_drag_ghost(
+            ui,
+            Id::unique("ghost-row"),
+            "Spawned Beauvoir",
+            SessionStatus::Working,
+        );
+        ui.label("Under the ghost");
+    };
+    frame(&ctx, 600.0, vec![Event::PointerMoved(at)], draw);
+    let texts = frame(&ctx, 600.0, vec![Event::PointerMoved(at)], draw);
+    let ghost = texts
+        .iter()
+        .position(|(t, _)| t == "Spawned Beauvoir")
+        .expect("the ghost names the row");
+    let pill = texts[ghost].1;
+    assert!(
+        pill.left() > at.x
+            && pill.left() - at.x < 80.0
+            && pill.top() > at.y
+            && pill.top() - at.y < 40.0,
+        "the ghost at {pill:?} is not beside the pointer at {at:?}"
+    );
+    let under = texts
+        .iter()
+        .position(|(t, _)| t == "Under the ghost")
+        .expect("the page is drawn");
+    assert!(ghost > under, "the ghost is painted under the page");
+    let away = context();
+    let none = frame(&away, 600.0, Vec::new(), draw);
+    assert!(
+        !has(&none, "Spawned Beauvoir"),
+        "a ghost painted with no pointer"
+    );
 }

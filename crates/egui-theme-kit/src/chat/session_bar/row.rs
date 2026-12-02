@@ -407,8 +407,8 @@ impl<'a> SessionItem<'a> {
     }
 }
 
-/// Paints a pill with the status dot and `title` of the row `id` being dragged, beside the pointer.
-pub(super) fn paint_drag_ghost(ui: &Ui, id: Id, title: &str, status: SessionStatus) {
+/// Paints a pill with the status dot and `title` beside the pointer, on a layer above everything, for the widget `id` being dragged; call it every frame of the drag.
+pub fn paint_drag_ghost(ui: &Ui, id: Id, title: &str, status: SessionStatus) {
     let Some(pointer) = ui.ctx().pointer_interact_pos() else {
         return;
     };

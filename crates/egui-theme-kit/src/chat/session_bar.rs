@@ -17,7 +17,7 @@ use std::hash::Hash;
 use egui::{AsIdSalt, IdSalt, Rect};
 
 pub use layout::BarLayout;
-pub use row::{Fold, SessionItem, SessionItemResponse};
+pub use row::{Fold, SessionItem, SessionItemResponse, paint_drag_ghost};
 pub use sessions::{
     MenuEntry, MenuEntryState, NewSession, NewSessionButton, RowDraggable, RowKind, RowMenuState,
     SessionDrag, SessionList, SessionListAction, SessionRow, SessionSection,
@@ -125,6 +125,19 @@ pub enum AppBarAction<V, K> {
     Button(K),
 }
 
+/// The app bar's action and how its background was used.
+#[must_use]
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppBarResponse<V, K> {
+    pub action: Option<AppBarAction<V, K>>,
+    /// A drag began on the background this frame: pressed outside every control and the leading content and moved past the click distance; only with [`ChatAppBar::drag_handle`].
+    pub drag_started: bool,
+    /// The background was clicked without moving, away from every control and its near-miss margin; only with [`ChatAppBar::drag_handle`].
+    pub clicked: bool,
+    /// The bar's row, without the rule under it.
+    pub rect: Rect,
+}
+
 /// The flat global bar: view menu, detail switch, thinking toggle and trailing buttons.
 pub struct ChatAppBar<'a, V, K> {
     id_salt: IdSalt,
@@ -132,6 +145,7 @@ pub struct ChatAppBar<'a, V, K> {
     detail: Option<&'a mut DetailLevel>,
     thinking: Option<&'a mut bool>,
     trailing: &'a [BarButton<'a, K>],
+    drag_handle: bool,
 }
 
 impl<'a, V: Clone + PartialEq, K: Clone + Hash> ChatAppBar<'a, V, K> {
@@ -142,7 +156,14 @@ impl<'a, V: Clone + PartialEq, K: Clone + Hash> ChatAppBar<'a, V, K> {
             detail: None,
             thinking: None,
             trailing: &[],
+            drag_handle: false,
         }
+    }
+
+    /// Makes the bar's background a drag handle; [`ChatAppBar::show_response`] reports its drags and clicks.
+    pub fn drag_handle(mut self, on: bool) -> Self {
+        self.drag_handle = on;
+        self
     }
 
     pub fn view(mut self, view: ViewMenu<'a, V>) -> Self {
@@ -299,6 +320,7 @@ pub struct SessionBar<'a, K, V = ()> {
     trailing: &'a [BarButton<'a, K>],
     close: Option<CowStr<'a>>,
     drag_handle: bool,
+    one_row: bool,
 }
 
 impl<'a, K: Clone + Hash> SessionBar<'a, K> {
@@ -323,6 +345,7 @@ impl<'a, K: Clone + Hash> SessionBar<'a, K> {
             trailing: &[],
             close: None,
             drag_handle: false,
+            one_row: false,
         }
     }
 }
@@ -411,6 +434,7 @@ impl<'a, K: Clone + Hash, V> SessionBar<'a, K, V> {
             trailing: self.trailing,
             close: self.close,
             drag_handle: self.drag_handle,
+            one_row: self.one_row,
         }
     }
 
@@ -441,6 +465,12 @@ impl<'a, K: Clone + Hash, V> SessionBar<'a, K, V> {
     /// Makes the card's background a drag handle; [`SessionBar::show_response`] reports its drags and clicks.
     pub fn drag_handle(mut self, on: bool) -> Self {
         self.drag_handle = on;
+        self
+    }
+
+    /// Keeps the chrome on the title row while the title still gets three control heights, cut short with an ellipsis, before it moves to a row above; for a card in a pane beside others.
+    pub fn one_row(mut self, on: bool) -> Self {
+        self.one_row = on;
         self
     }
 
