@@ -10,7 +10,8 @@ use egui::{
 
 use super::layout::{APP_BAR_FOLD_W, badge_total};
 use super::parts::{bar_button, count_fill, count_width, icon_button, paint_count, target};
-use super::{AppBarAction, ChatAppBar, ViewItem, ViewMenu};
+use super::title_card::background_use;
+use super::{AppBarAction, AppBarResponse, ChatAppBar, ViewItem, ViewMenu};
 use crate::chat::icons::ChatIcons;
 use crate::chat::palette::ChatPalette;
 use crate::chat::transcript::DetailLevel;
@@ -239,14 +240,51 @@ fn view_row<V>(ui: &mut Ui, item: &ViewItem<'_, V>, selected: bool) -> Response 
 impl<V: Clone + PartialEq, K: Clone + Hash> ChatAppBar<'_, V, K> {
     /// Draws the bar with `leading` content first and a rule under it.
     pub fn show(self, ui: &mut Ui, leading: impl FnOnce(&mut Ui)) -> Option<AppBarAction<V, K>> {
+        self.show_response(ui, leading).action
+    }
+
+    /// Draws the bar with `leading` content first and a rule under it; returns its action, how its background was used and its row.
+    pub fn show_response(self, ui: &mut Ui, leading: impl FnOnce(&mut Ui)) -> AppBarResponse<V, K> {
+        let id = ui.make_persistent_id(self.id_salt);
+        let mut hot = Vec::new();
+        if !self.drag_handle {
+            let (action, rect) = self.row(ui, id, leading, &mut hot);
+            return AppBarResponse {
+                action,
+                drag_started: false,
+                clicked: false,
+                rect,
+            };
+        }
+        let scope = UiBuilder::new()
+            .scope_id(id.with("drag"))
+            .sense(Sense::DRAG);
+        let inner = ui.scope_builder(scope, |ui| self.row(ui, id, leading, &mut hot));
+        let (action, rect) = inner.inner;
+        let (drag_started, clicked) = background_use(ui, id, &inner.response, &hot);
+        AppBarResponse {
+            action,
+            drag_started,
+            clicked,
+            rect,
+        }
+    }
+
+    /// The bar's row and the rule under it; adds the rects of the leading content and the controls to `hot`. Returns the action and the row.
+    fn row(
+        self,
+        ui: &mut Ui,
+        id: Id,
+        leading: impl FnOnce(&mut Ui),
+        hot: &mut Vec<Rect>,
+    ) -> (Option<AppBarAction<V, K>>, Rect) {
         let Self {
-            id_salt,
             view,
             detail,
             thinking,
             trailing,
+            ..
         } = self;
-        let id = ui.make_persistent_id(id_salt);
         let (_, m) = kit(ui);
         let side = target(ui);
         let width = ui.available_width();
@@ -261,8 +299,16 @@ impl<V: Clone + PartialEq, K: Clone + Hash> ChatAppBar<'_, V, K> {
                 .id_salt(id.with("left")),
         );
         leading(&mut left);
-        if let Some(picked) = view.and_then(|v| v.show_in(&mut left, id.with("view"), false).0) {
-            action = Some(AppBarAction::View(picked));
+        let lead = left.min_rect();
+        if lead.width() > 0.0 {
+            hot.push(lead);
+        }
+        if let Some(view) = view {
+            let (picked, trigger) = view.show_in(&mut left, id.with("view"), false);
+            hot.push(trigger);
+            if let Some(picked) = picked {
+                action = Some(AppBarAction::View(picked));
+            }
         }
 
         let mut right = ui.new_child(
@@ -273,7 +319,9 @@ impl<V: Clone + PartialEq, K: Clone + Hash> ChatAppBar<'_, V, K> {
         );
         right.spacing_mut().item_spacing.x = (m.gap.x / 2.0).round();
         for (i, button) in trailing.iter().enumerate().rev() {
-            if bar_button(&mut right, id.with(("button", i)), button, side).clicked() {
+            let response = bar_button(&mut right, id.with(("button", i)), button, side);
+            hot.push(response.rect);
+            if response.clicked() {
                 action = action.or(Some(AppBarAction::Button(button.id.clone())));
             }
         }
@@ -292,6 +340,7 @@ impl<V: Clone + PartialEq, K: Clone + Hash> ChatAppBar<'_, V, K> {
                     "View options",
                     true,
                 );
+                hot.push(more.rect);
                 let current = (detail.as_deref().copied(), thinking.as_deref().copied());
                 let picked =
                     popup_menu(&more, false, |ui| view_rows(ui, current.0, current.1)).flatten();
@@ -313,24 +362,24 @@ impl<V: Clone + PartialEq, K: Clone + Hash> ChatAppBar<'_, V, K> {
             }
         } else {
             if let Some(on) = thinking {
-                if Toggle::new(on, THINKING)
-                    .label_left(true)
-                    .show(&mut right)
-                    .changed()
-                {
+                let toggle = Toggle::new(on, THINKING).label_left(true).show(&mut right);
+                hot.push(toggle.rect);
+                if toggle.changed() {
                     action = action.or(Some(AppBarAction::Thinking(*on)));
                 }
                 right.add_space(m.gap.x);
             }
             if let Some(level) = detail {
                 let segments = LEVELS.map(|(v, label)| Segment::new(v, label));
-                if segmented(&mut right, level, &segments).changed() {
+                let picked = segmented(&mut right, level, &segments);
+                hot.push(picked.rect);
+                if picked.changed() {
                     action = action.or(Some(AppBarAction::Detail(*level)));
                 }
             }
         }
         title_rule(ui);
-        action
+        (action, rect)
     }
 }
 
