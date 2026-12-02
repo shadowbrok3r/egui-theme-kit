@@ -9,8 +9,8 @@ use egui::{
 
 use super::ink_on;
 use super::{
-    Icon, State, ValueField, focus_ring, kit, medium_font, mix, paint_box, state_of, text_galley,
-    whole,
+    Icon, Metrics, State, ValueField, focus_ring, kit, medium_font, mix, paint_box, state_of,
+    text_galley, whole,
 };
 use crate::colors::usage_level;
 
@@ -405,6 +405,30 @@ impl<'a, V> Segment<'a, V> {
     }
 }
 
+/// Width of one segment whose label is `text_w` wide.
+fn segment_width(m: &Metrics, text_w: f32, icon: bool) -> f32 {
+    let icon_w = if icon {
+        m.icon_sm + SEGMENT_ICON_GAP
+    } else {
+        0.0
+    };
+    whole(text_w + icon_w + 2.0 * SEGMENT_PAD_X)
+}
+
+/// Width a [`segmented`] control of `segments` takes.
+pub fn segmented_width<V>(ui: &Ui, segments: &[Segment<'_, V>]) -> f32 {
+    let (_, m) = kit(ui);
+    let font = medium_font(ui, TextStyle::Button);
+    let total: f32 = segments
+        .iter()
+        .map(|s| {
+            let text_w = text_galley(ui, s.label, font.clone()).size().x;
+            segment_width(&m, text_w, s.icon.is_some())
+        })
+        .sum();
+    total.max(m.control_h)
+}
+
 /// Joined choices; a click picks one into `value` and sets `changed()`.
 pub fn segmented<V: PartialEq + Clone>(
     ui: &mut Ui,
@@ -420,10 +444,7 @@ pub fn segmented<V: PartialEq + Clone>(
     let widths: Vec<f32> = segments
         .iter()
         .zip(&galleys)
-        .map(|(s, g)| {
-            let icon_w = s.icon.map_or(0.0, |_| m.icon_sm + SEGMENT_ICON_GAP);
-            whole(g.size().x + icon_w + 2.0 * SEGMENT_PAD_X)
-        })
+        .map(|(s, g)| segment_width(&m, g.size().x, s.icon.is_some()))
         .collect();
     let total = widths.iter().sum::<f32>().max(m.control_h);
     let (rect, mut response) = ui.allocate_exact_size(vec2(total, m.control_h), Sense::hover());

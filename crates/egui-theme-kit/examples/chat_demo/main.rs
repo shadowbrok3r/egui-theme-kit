@@ -1,4 +1,4 @@
-//! The kit chat widgets in one window: app bar, session list and title card, transcript and composer.
+//! The kit chat widgets in one window: session list with drag sources, a title card with the app chrome, app bar, transcript and composer.
 
 mod demo;
 

@@ -28,9 +28,11 @@ pub use mention::{
 };
 pub use palette::{ChatPalette, JsonColors, PaletteBuilder, ShellColors, legible};
 pub use session_bar::{
-    AppBarAction, BarButton, BarLayout, ChatAppBar, ChipKind, MenuEntry, MenuEntryState,
-    NewSession, NewSessionButton, OptionChip, RowKind, RowMenuState, SessionBar, SessionBarAction,
-    SessionItem, SessionList, SessionListAction, SessionRow, SessionSection, ViewItem, ViewMenu,
+    AppBarAction, AppBarResponse, BarButton, BarLayout, ChatAppBar, ChipKind, ChromeAction,
+    MenuEntry, MenuEntryState, NewSession, NewSessionButton, OptionChip, RowDraggable, RowKind,
+    RowMenuState, SessionBar, SessionBarAction, SessionBarResponse, SessionDrag, SessionItem,
+    SessionList, SessionListAction, SessionListResponse, SessionRow, SessionSection, ViewItem,
+    ViewMenu, paint_drag_ghost,
 };
 pub use surface::{
     ChatSurface, FlatSurface, KitGlassSurface, SurfaceKind, paint_surface, set_surface, surface,

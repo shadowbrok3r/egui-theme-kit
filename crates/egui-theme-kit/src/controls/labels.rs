@@ -20,7 +20,7 @@ use crate::fonts;
 use crate::metrics::type_scale;
 
 /// Width a [`vline`] allocates around its rule.
-const VLINE_W: f32 = 9.0;
+pub(crate) const VLINE_W: f32 = 9.0;
 /// Inset of a section header's chevron centre from the left edge.
 const CHEVRON_X: f32 = 7.0;
 /// Size of a section header's chevron.
