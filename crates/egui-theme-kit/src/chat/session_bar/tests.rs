@@ -1109,6 +1109,7 @@ struct Chrome {
     close: bool,
     drag: bool,
     one_row: bool,
+    max_layout: Option<BarLayout>,
 }
 
 impl Chrome {
@@ -1122,10 +1123,16 @@ impl Chrome {
             close: false,
             drag: false,
             one_row: false,
+            max_layout: None,
         }
     }
 
     fn show(&self, ui: &mut Ui, salt: &str) -> SessionBarResponse<&'static str, u8> {
+        self.bar(salt).show_response(ui)
+    }
+
+    /// The card salted `salt`, ready to show.
+    fn bar<'s>(&'s self, salt: &str) -> SessionBar<'s, &'static str, u8> {
         let mut bar = SessionBar::new(salt, TITLE)
             .status(SessionStatus::Working, None)
             .subtitle(SUBTITLE)
@@ -1143,7 +1150,10 @@ impl Chrome {
         if self.close {
             bar = bar.closable(CLOSE_TIP);
         }
-        bar.show_response(ui)
+        if let Some(layout) = self.max_layout {
+            bar = bar.max_layout(layout);
+        }
+        bar
     }
 }
 
@@ -1196,16 +1206,26 @@ fn rect_of_id(ctx: &Context, id: Id) -> Rect {
         .unwrap_or_else(|| panic!("{id:?} was not drawn"))
 }
 
+/// The card's and its chrome's actions in `response`.
+fn card_actions(
+    response: SessionBarResponse<&'static str, u8>,
+) -> Vec<CardAction<&'static str, u8>> {
+    let card = response.action.map(CardAction::Card);
+    card.into_iter()
+        .chain(response.chrome.map(CardAction::Chrome))
+        .collect()
+}
+
 /// Clicks `p` on the chrome card and returns its actions.
 fn click_chrome(
     ctx: &Context,
     chrome: &Chrome,
     width: f32,
     p: Pos2,
-) -> Vec<SessionBarAction<&'static str, u8>> {
+) -> Vec<CardAction<&'static str, u8>> {
     let mut actions = Vec::new();
     click(ctx, width, p, |ui| {
-        actions.extend(chrome.show(ui, "bar").action);
+        actions.extend(card_actions(chrome.show(ui, "bar")));
     });
     actions
 }
@@ -1216,7 +1236,7 @@ fn pick_chrome(
     width: f32,
     part: impl Fn(Id) -> Id,
     row: &str,
-) -> Vec<SessionBarAction<&'static str, u8>> {
+) -> Vec<CardAction<&'static str, u8>> {
     let ctx = context();
     let (_, id, _) = settle(&ctx, chrome, width, false);
     let trigger = rect_of_id(&ctx, part(id));
@@ -1320,6 +1340,54 @@ fn the_row_plan_folds_the_switches_then_the_jump_label_then_the_view_label_then_
         144.0,
     );
     assert!(split.split && split.view_label, "{split:?}");
+}
+
+#[test]
+fn a_row_kept_to_one_line_folds_the_jump_label_and_keeps_the_view_label_while_the_title_has_room() {
+    let w = RowWidths {
+        spacing: 2.0,
+        gap: 8.0,
+        view: 110.0,
+        view_slim: 60.0,
+        status: 14.0,
+        status_label: 70.0,
+        nav: 80.0,
+        nav_label: 75.0,
+        rule: 9.0,
+        trailing: 24.0,
+        more: 24.0,
+        close: 24.0,
+        ..RowWidths::default()
+    };
+    let compact = RowPlan::defaults(BarLayout::Compact);
+    let unlabelled = RowPlan {
+        nav_label: false,
+        ..compact
+    };
+    let slim = RowPlan {
+        view_label: false,
+        ..unlabelled
+    };
+    let at = |plan: &RowPlan, title: f32| 1000.0 - w.title_room(1000.0, plan) + title;
+    // A title of 100 points with the label: short of the 144-point fold aim, past the 72-point split.
+    let avail = at(&unlabelled, 100.0);
+    let plan = row_plan(BarLayout::Compact, avail, &w, 144.0, 72.0);
+    assert_eq!(
+        plan, unlabelled,
+        "the view label went while the title kept room"
+    );
+    assert_eq!(
+        row_plan(BarLayout::Compact, avail, &w, 144.0, 144.0),
+        slim,
+        "a plain card drops the view label to centre its title"
+    );
+    let plan = row_plan(BarLayout::Compact, at(&unlabelled, 71.0), &w, 144.0, 72.0);
+    assert_eq!(
+        plan, slim,
+        "the view label stayed with no room for the title"
+    );
+    let plan = row_plan(BarLayout::Compact, at(&slim, 71.0), &w, 144.0, 72.0);
+    assert!(plan.split, "{plan:?}");
 }
 
 #[test]
@@ -1466,20 +1534,20 @@ fn a_wide_chrome_card_shows_its_switches_inline_and_reports_them() {
     let title = rect_of(&texts, TITLE);
     assert!(view.right() < title.left() && (view.center().y - title.center().y).abs() < 3.0);
     let thinking = click_chrome(&ctx, &chrome, 900.0, rect_of(&texts, "Thinking").center());
-    assert_eq!(thinking, vec![SessionBarAction::Thinking(false)]);
+    assert_eq!(thinking, vec![ChromeAction::Thinking(false).into()]);
     let detail = click_chrome(&ctx, &chrome, 900.0, rect_of(&texts, "Detailed").center());
     assert_eq!(
         detail,
-        vec![SessionBarAction::Detail(DetailLevel::Detailed)]
+        vec![ChromeAction::Detail(DetailLevel::Detailed).into()]
     );
     let picked = pick_chrome(&chrome, 900.0, |id| id.with("view"), "Inbox");
-    assert_eq!(picked, vec![SessionBarAction::View(1)]);
+    assert_eq!(picked, vec![ChromeAction::View(1).into()]);
     let tools = pick_trailing(&chrome, 900.0);
-    assert_eq!(tools, vec![SessionBarAction::Button("tools")]);
+    assert_eq!(tools, vec![SessionBarAction::Button("tools").into()]);
 }
 
 /// Clicks the first trailing button of the chrome card `width` wide.
-fn pick_trailing(chrome: &Chrome, width: f32) -> Vec<SessionBarAction<&'static str, u8>> {
+fn pick_trailing(chrome: &Chrome, width: f32) -> Vec<CardAction<&'static str, u8>> {
     let ctx = context();
     let (_, id, _) = settle(&ctx, chrome, width, false);
     let rect = rect_of_id(&ctx, id.with(("trail", 0)));
@@ -1502,19 +1570,19 @@ fn a_narrow_chrome_card_folds_its_switches_into_more() {
     );
     assert_eq!(
         pick_chrome(&chrome, 500.0, |id| id.with("more"), "Detailed"),
-        vec![SessionBarAction::Detail(DetailLevel::Detailed)]
+        vec![ChromeAction::Detail(DetailLevel::Detailed).into()]
     );
     assert_eq!(
         pick_chrome(&chrome, 500.0, |id| id.with("more"), "Thinking"),
-        vec![SessionBarAction::Thinking(false)]
+        vec![ChromeAction::Thinking(false).into()]
     );
     assert_eq!(
         pick_chrome(&chrome, 500.0, |id| id.with("more"), "Files (2)"),
-        vec![SessionBarAction::Button("files")]
+        vec![SessionBarAction::Button("files").into()]
     );
     assert_eq!(
         pick_trailing(&chrome, 500.0),
-        vec![SessionBarAction::Button("tools")]
+        vec![SessionBarAction::Button("tools").into()]
     );
 }
 
@@ -1620,7 +1688,120 @@ fn the_close_button_reports_close() {
     let close = rect_of_id(&ctx, id.with("close"));
     assert_eq!(
         click_chrome(&ctx, &chrome, 900.0, close.center()),
-        vec![SessionBarAction::Close]
+        vec![ChromeAction::Close.into()]
+    );
+}
+
+#[test]
+fn the_card_and_list_actions_keep_their_variants_and_report_the_rest_beside_them() {
+    // Matches every variant without a wildcard.
+    fn card(action: &SessionBarAction<&str>) -> u8 {
+        match action {
+            SessionBarAction::Rename(_) => 0,
+            SessionBarAction::Chip { .. } => 1,
+            SessionBarAction::ChipAction(_) => 2,
+            SessionBarAction::ChipToggle { .. } => 3,
+            SessionBarAction::Button(_) => 4,
+            SessionBarAction::Nav(_) => 5,
+            SessionBarAction::DismissError => 6,
+        }
+    }
+    // Matches every variant without a wildcard.
+    fn list(action: &SessionListAction<u32, u8>) -> u8 {
+        match action {
+            SessionListAction::Open(_) => 0,
+            SessionListAction::Menu { .. } => 1,
+            SessionListAction::MentionInChat(_) => 2,
+        }
+    }
+    let chrome = Chrome {
+        close: true,
+        ..Chrome::new()
+    };
+    let ctx = context();
+    let (texts, id, _) = settle(&ctx, &chrome, 900.0, false);
+    let close = rect_of_id(&ctx, id.with("close"));
+    let mut shown = Vec::new();
+    let mut responses = Vec::new();
+    for (p, plain) in [(close.center(), true), (close.center(), false)] {
+        click(&ctx, 900.0, p, |ui| {
+            if plain {
+                shown.extend(chrome.bar("bar").show(ui));
+            } else {
+                responses.push(chrome.show(ui, "bar"));
+            }
+        });
+    }
+    assert!(shown.is_empty(), "show returned a chrome action: {shown:?}");
+    let closed: Vec<_> = responses.iter().filter_map(|r| r.chrome.clone()).collect();
+    assert_eq!(closed, vec![ChromeAction::Close]);
+    assert!(responses.iter().all(|r| r.action.is_none()));
+    let tools = pick_trailing(&chrome, 900.0);
+    let codes: Vec<u8> = tools
+        .iter()
+        .filter_map(|a| match a {
+            CardAction::Card(a) => Some(card(a)),
+            CardAction::Chrome(_) => None,
+        })
+        .collect();
+    assert_eq!(codes, vec![4], "{texts:?}");
+
+    let drag = drag_row(true, 5, &[vec2(30.0, 10.0), vec2(60.0, 20.0)]);
+    assert_eq!(drag.actions, vec![Listed::Drag(5)]);
+    let ctx = context();
+    let rows = drag_rows();
+    let sections = [SessionSection {
+        title: "Today".into(),
+        rows: &rows,
+        collapsed_by_default: false,
+    }];
+    let opened = std::cell::RefCell::new(Vec::new());
+    let target = std::cell::Cell::new(None);
+    let draw = |ui: &mut Ui| {
+        target.set(Some(row_id(list_id(ui), &5_u32)));
+        let action = SessionList::<u32, u8>::new("list", &sections)
+            .draggable(true)
+            .show(ui);
+        opened.borrow_mut().extend(action.map(|a| list(&a)));
+    };
+    frame(&ctx, 400.0, Vec::new(), draw);
+    frame(&ctx, 400.0, Vec::new(), draw);
+    let row = rect_of_id(&ctx, target.get().expect("the frame ran"));
+    click(&ctx, 400.0, row.center(), draw);
+    assert_eq!(*opened.borrow(), vec![0], "a click opens through show");
+}
+
+#[test]
+fn a_card_kept_to_a_layout_lays_out_as_that_layout_at_any_width() {
+    let m = metrics::Metrics::for_density(Density::Regular);
+    let one_h = m.control_h + 2.0 * m.gap.y;
+    let card = |max_layout| Chrome {
+        max_layout,
+        ..Chrome::new()
+    };
+    let (texts, _, wide) = settle(&context(), &card(None), 900.0, false);
+    assert!(
+        has(&texts, SUBTITLE) && has(&texts, "gpt-5") && wide.rect.height() > one_h + 1.0,
+        "{texts:?}"
+    );
+    let (texts, _, compact) = settle(&context(), &card(Some(BarLayout::Compact)), 900.0, false);
+    assert!(
+        !has(&texts, SUBTITLE) && !has(&texts, "gpt-5") && has(&texts, TITLE),
+        "{texts:?}"
+    );
+    assert!(
+        (compact.rect.height() - one_h).abs() < 0.5,
+        "a compact card is {} tall",
+        compact.rect.height()
+    );
+    let (texts, _, folded) = settle(&context(), &card(Some(BarLayout::Folded)), 900.0, false);
+    assert!(has(&texts, SUBTITLE) && !has(&texts, "gpt-5"), "{texts:?}");
+    assert!(folded.rect.height() < wide.rect.height() - 1.0);
+    let narrow = settle(&context(), &card(None), 400.0, false).0;
+    let loose = settle(&context(), &card(Some(BarLayout::Full)), 400.0, false).0;
+    assert_eq!(
+        loose, narrow,
+        "a cap fuller than the width's layout changed the card"
     );
 }
 
@@ -1880,30 +2061,46 @@ fn drag_rows() -> Vec<SessionRow<'static, u32>> {
     tree_rows(SessionStatus::Working)
 }
 
-/// Draws the draggable sample list with `open` rows; returns its action.
+/// What a sample list reported in one frame: its action, or the key of a row whose drag began.
+#[derive(Debug, PartialEq)]
+enum Listed {
+    Action(SessionListAction<u32, u8>),
+    Drag(u32),
+}
+
+/// The action and the started drag of `response`, in that order.
+fn listed(response: SessionListResponse<u32, u8>) -> Vec<Listed> {
+    let action = response.action.map(Listed::Action);
+    action
+        .into_iter()
+        .chain(response.dragged.map(Listed::Drag))
+        .collect()
+}
+
+/// Draws the draggable sample list with `open` rows; returns what it reported.
 fn drag_list(
     ui: &mut Ui,
     sections: &[SessionSection<'_, u32>],
     open: &[u32],
     draggable: bool,
-) -> Option<SessionListAction<u32, u8>> {
+) -> Vec<Listed> {
     let menu = [MenuEntry {
         id: 1_u8,
         label: "Open to the side".into(),
         icon: None,
         danger: false,
     }];
-    SessionList::new("list", sections)
+    let list = SessionList::new("list", sections)
         .child_noun("sub-agent", "sub-agents")
         .row_menu(&menu)
         .open_keys(open)
-        .draggable(draggable)
-        .show(ui)
+        .draggable(draggable);
+    listed(list.show_response(ui))
 }
 
 /// What dragging a sample row produced.
 struct RowDrag {
-    actions: Vec<SessionListAction<u32, u8>>,
+    actions: Vec<Listed>,
     /// Texts painted on the last frame before the release.
     mid: Vec<(String, Rect)>,
     /// The key the drag payload carried after each frame.
@@ -1963,7 +2160,7 @@ fn a_draggable_row_reports_one_drag_and_carries_its_key() {
         mid,
         payloads,
     } = drag_row(true, 5, &steps);
-    assert_eq!(actions, vec![SessionListAction::Drag(5)]);
+    assert_eq!(actions, vec![Listed::Drag(5)]);
     assert_eq!(
         payloads.iter().filter(|p| **p == Some(5)).count(),
         2,
@@ -2006,7 +2203,10 @@ fn a_draggable_row_still_opens_on_a_click_and_keeps_its_menu() {
     frame(&ctx, 400.0, Vec::new(), draw);
     let rect = rect_of_id(&ctx, target.get().expect("the frame ran"));
     click(&ctx, 400.0, rect.center(), draw);
-    assert_eq!(*actions.borrow(), vec![SessionListAction::Open(5)]);
+    assert_eq!(
+        *actions.borrow(),
+        vec![Listed::Action(SessionListAction::Open(5))]
+    );
     actions.borrow_mut().clear();
     let p = rect.center();
     let secondary = |pressed| Event::PointerButton {
@@ -2031,7 +2231,7 @@ fn a_draggable_row_still_opens_on_a_click_and_keeps_its_menu() {
     );
     assert_eq!(
         *actions.borrow(),
-        vec![SessionListAction::Menu { key: 5, item: 1 }]
+        vec![Listed::Action(SessionListAction::Menu { key: 5, item: 1 })]
     );
 }
 
@@ -2268,12 +2468,12 @@ fn rows_kept_out_of_dragging_still_open_and_the_rest_still_drag() {
     let list = std::cell::Cell::new(Id::NULL);
     let draw = |ui: &mut Ui| {
         list.set(list_id(ui));
-        let action = SessionList::<u32, u8>::new("list", &sections)
+        let response = SessionList::<u32, u8>::new("list", &sections)
             .pinned(&pinned)
             .draggable(true)
             .row_draggable(&sessions_only)
-            .show(ui);
-        actions.borrow_mut().extend(action);
+            .show_response(ui);
+        actions.borrow_mut().extend(listed(response));
     };
     frame(&ctx, 400.0, Vec::new(), draw);
     frame(&ctx, 400.0, Vec::new(), draw);
@@ -2295,11 +2495,14 @@ fn rows_kept_out_of_dragging_still_open_and_the_rest_still_drag() {
     assert_eq!(drag(101), None, "an action row carries nothing");
     assert!(actions.borrow().is_empty(), "{:?}", actions.borrow());
     assert_eq!(drag(5), Some(5));
-    assert_eq!(*actions.borrow(), vec![SessionListAction::Drag(5)]);
+    assert_eq!(*actions.borrow(), vec![Listed::Drag(5)]);
     actions.borrow_mut().clear();
     let row = rect_of_id(&ctx, row_id(list.get(), &101_u32));
     click(&ctx, 400.0, row.center(), draw);
-    assert_eq!(*actions.borrow(), vec![SessionListAction::Open(101)]);
+    assert_eq!(
+        *actions.borrow(),
+        vec![Listed::Action(SessionListAction::Open(101))]
+    );
 }
 
 /// A card in a pane beside others: view menu, status, title, jump, tool calls, More and close, no drawer button.
@@ -2484,54 +2687,101 @@ fn a_one_row_card_keeps_its_chrome_beside_the_title_down_to_three_control_height
 }
 
 #[test]
-fn the_view_menu_keeps_its_label_on_one_row_when_the_title_keeps_its_room() {
+fn the_view_menu_keeps_its_label_on_one_row_while_the_title_keeps_its_room() {
     let m = metrics::Metrics::for_density(Density::Regular);
+    let min = 3.0 * m.control_h;
     let ctx = context();
     let card = pane_card(true);
-    let mut labelled = None;
+    let label_w = Laid::of(&ctx, &card, 700.0).view.width();
+    let mut rows = Vec::new();
     let mut width = 300.0;
-    while width <= 700.0 && labelled.is_none() {
+    while width <= 700.0 {
         let (texts, _, _) = settle(&ctx, &card, width, false);
         let laid = Laid::of(&ctx, &card, width);
-        if laid.one_row() && has(&texts, "Chats") {
-            labelled = Some((width, laid.title_room(m.gap.x)));
+        if laid.one_row() {
+            rows.push((width, has(&texts, "Chats"), laid));
         }
         width += 4.0;
     }
-    let (width, room) = labelled.expect("the view menu never shows its label on one row");
+    let slim_w = rows
+        .iter()
+        .find(|(_, labelled, _)| !labelled)
+        .map(|(_, _, laid)| laid.view.width())
+        .expect("the view menu never goes slim on one row");
+    assert!(slim_w < label_w - 1.0, "{slim_w} vs {label_w}");
+    for (width, labelled, laid) in &rows {
+        let room = laid.title_room(m.gap.x);
+        if *labelled {
+            assert!(
+                room >= min - 0.5,
+                "the label took the title's room at {width}: {room}"
+            );
+        } else {
+            assert!(
+                room - (label_w - slim_w) < min + 0.5,
+                "the label went at {width} although the title kept {room}"
+            );
+        }
+    }
+    let plain = pane_card(false);
+    let plain_ctx = context();
     assert!(
-        room >= 6.0 * m.control_h - 0.5,
-        "the label took the title's room at {width}: {room}"
+        rows.iter().any(|(width, labelled, _)| {
+            let (texts, _, _) = settle(&plain_ctx, &plain, *width, false);
+            *labelled && Laid::of(&plain_ctx, &plain, *width).one_row() && !has(&texts, "Chats")
+        }),
+        "the one-row card never keeps the label a plain card drops"
     );
 }
 
 #[test]
 fn a_one_row_card_folds_its_labels_where_a_card_that_splits_does() {
+    // The texts painted besides the view label and the title, which the label can cut.
+    fn others(texts: &[(String, Rect)]) -> Vec<String> {
+        texts
+            .iter()
+            .map(|(t, _)| t.clone())
+            .filter(|t| t != "Chats" && !TITLE.starts_with(t.trim_end_matches('\u{2026}')))
+            .collect()
+    }
     let (ctx, plain_ctx) = (context(), context());
     let (card, plain) = (pane_card(true), pane_card(false));
-    let mut compared = 0;
+    let (mut compared, mut kept) = (0, 0);
     let mut width = 300.0;
     while width <= 700.0 {
         let laid = Laid::of(&plain_ctx, &plain, width);
         if laid.one_row() {
             let (texts, _, _) = settle(&ctx, &card, width, false);
             let (plain_texts, _, _) = settle(&plain_ctx, &plain, width, false);
-            assert_eq!(
-                texts, plain_texts,
-                "{width}: a one-row card paints other texts"
-            );
-            assert_eq!(
-                Laid::of(&ctx, &card, width).parts(),
-                laid.parts(),
-                "{width}: a one-row card lays out its row otherwise"
-            );
-            compared += 1;
+            if has(&plain_texts, "Chats") {
+                assert_eq!(
+                    texts, plain_texts,
+                    "{width}: a one-row card paints other texts"
+                );
+                assert_eq!(
+                    Laid::of(&ctx, &card, width).parts(),
+                    laid.parts(),
+                    "{width}: a one-row card lays out its row otherwise"
+                );
+                compared += 1;
+            } else {
+                assert_eq!(
+                    others(&texts),
+                    others(&plain_texts),
+                    "{width}: a one-row card folds other labels"
+                );
+                kept += usize::from(has(&texts, "Chats"));
+            }
         }
         width += 4.0;
     }
     assert!(
         compared > 20,
         "the plain card is one row at {compared} widths"
+    );
+    assert!(
+        kept > 0,
+        "the one-row card never keeps a label the plain card drops"
     );
 }
 

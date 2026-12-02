@@ -1,5 +1,6 @@
 //! The session list and the new-session button.
 
+use std::cell::Cell;
 use std::hash::Hash;
 
 use egui::{AsIdSalt, Context, CursorIcon, DragAndDrop, Id, IdSalt, PointerButton, Response, Ui};
@@ -138,13 +139,17 @@ pub type RowDraggable<'a, K> = &'a dyn Fn(&K) -> bool;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionListAction<K, M> {
     Open(K),
-    Menu {
-        key: K,
-        item: M,
-    },
+    Menu { key: K, item: M },
     MentionInChat(K),
-    /// A drag of the row began; [`egui::DragAndDrop`] carries its [`SessionDrag`] until the pointer is released.
-    Drag(K),
+}
+
+/// The list's action and the row whose drag began this frame.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionListResponse<K, M> {
+    pub action: Option<SessionListAction<K, M>>,
+    /// The key of the row whose drag began this frame; [`egui::DragAndDrop`] carries its [`SessionDrag`] until the pointer is released.
+    pub dragged: Option<K>,
 }
 
 /// The [`egui::DragAndDrop`] payload of a row dragged out of a [`SessionList::draggable`] list: the row's key.
@@ -187,6 +192,8 @@ struct RowCtx<'a, K, M> {
     child_noun: (&'a str, &'a str),
     drag: Option<DragPayload<K>>,
     row_draggable: Option<RowDraggable<'a, K>>,
+    /// The row whose drag began this frame.
+    dragged: Cell<Option<K>>,
 }
 
 /// Sets `key`'s [`SessionDrag`] as the drag-and-drop payload.
@@ -239,7 +246,7 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
         self
     }
 
-    /// Makes rows drag-and-drop sources carrying [`SessionDrag`] that report [`SessionListAction::Drag`]; a dragging row no longer scrolls the list by touch.
+    /// Makes rows drag-and-drop sources carrying [`SessionDrag`], reported in [`SessionListResponse::dragged`]; a dragging row no longer scrolls the list by touch.
     pub fn draggable(mut self, on: bool) -> Self
     where
         K: Send + Sync + 'static,
@@ -297,6 +304,11 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
     }
 
     pub fn show(self, ui: &mut Ui) -> Option<SessionListAction<K, M>> {
+        self.show_response(ui).action
+    }
+
+    /// Draws the list; returns its action and the row whose drag began.
+    pub fn show_response(self, ui: &mut Ui) -> SessionListResponse<K, M> {
         let Self {
             id_salt,
             pinned,
@@ -329,6 +341,7 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
             child_noun,
             drag,
             row_draggable,
+            dragged: Cell::new(None),
         };
         let query = match search {
             Some(query) if !icon_only => {
@@ -382,7 +395,10 @@ impl<'a, K: Clone + Hash + PartialEq, M: Clone> SessionList<'a, K, M> {
                 .flatten();
             action = action.or(picked);
         }
-        action
+        SessionListResponse {
+            action,
+            dragged: c.dragged.into_inner(),
+        }
     }
 }
 
@@ -508,7 +524,8 @@ fn row_ui<K: Clone + Hash + PartialEq, M: Clone>(
         let (started, active) = row_drag(ui, &response, parts.fold.as_ref());
         if started {
             set(ui.ctx(), &row.key);
-            action = action.or(Some(SessionListAction::Drag(row.key.clone())));
+            let first = c.dragged.take().or_else(|| Some(row.key.clone()));
+            c.dragged.set(first);
         }
         if active {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);

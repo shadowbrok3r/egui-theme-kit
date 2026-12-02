@@ -20,7 +20,7 @@ pub use layout::BarLayout;
 pub use row::{Fold, SessionItem, SessionItemResponse, paint_drag_ghost};
 pub use sessions::{
     MenuEntry, MenuEntryState, NewSession, NewSessionButton, RowDraggable, RowKind, RowMenuState,
-    SessionDrag, SessionList, SessionListAction, SessionRow, SessionSection,
+    SessionDrag, SessionList, SessionListAction, SessionListResponse, SessionRow, SessionSection,
 };
 
 use super::transcript::DetailLevel;
@@ -260,21 +260,20 @@ impl<'a, K> OptionChip<'a, K> {
 
 /// What the user did in the session title card.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SessionBarAction<K, V = ()> {
+pub enum SessionBarAction<K> {
     Rename(String),
-    Chip {
-        id: K,
-        choice: usize,
-    },
+    Chip { id: K, choice: usize },
     ChipAction(K),
-    ChipToggle {
-        id: K,
-        on: bool,
-    },
-    /// A leading, session or trailing button.
+    ChipToggle { id: K, on: bool },
     Button(K),
     Nav(NavStep),
     DismissError,
+}
+
+/// What the user did in the title card's app chrome.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChromeAction<V> {
     /// A view picked in the view menu that differs from the selected one.
     View(V),
     /// The detail level picked inline or in More.
@@ -285,11 +284,33 @@ pub enum SessionBarAction<K, V = ()> {
     Close,
 }
 
-/// The title card's action and how its background was used.
+/// An action of the title card or of its app chrome.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CardAction<K, V> {
+    Card(SessionBarAction<K>),
+    Chrome(ChromeAction<V>),
+}
+
+impl<K, V> From<SessionBarAction<K>> for CardAction<K, V> {
+    fn from(action: SessionBarAction<K>) -> Self {
+        Self::Card(action)
+    }
+}
+
+impl<K, V> From<ChromeAction<V>> for CardAction<K, V> {
+    fn from(action: ChromeAction<V>) -> Self {
+        Self::Chrome(action)
+    }
+}
+
+/// The title card's action, its chrome's action and how its background was used.
 #[must_use]
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionBarResponse<K, V = ()> {
-    pub action: Option<SessionBarAction<K, V>>,
+    /// What the card's own controls reported; [`SessionBar::show`] returns this alone.
+    pub action: Option<SessionBarAction<K>>,
+    /// What the view menu, the switches or the close button reported.
+    pub chrome: Option<ChromeAction<V>>,
     /// A drag began on the background this frame: pressed outside every control and moved past the click distance; only with [`SessionBar::drag_handle`].
     pub drag_started: bool,
     /// The background was clicked without moving, away from every control and its near-miss margin; only with [`SessionBar::drag_handle`].
@@ -321,6 +342,7 @@ pub struct SessionBar<'a, K, V = ()> {
     close: Option<CowStr<'a>>,
     drag_handle: bool,
     one_row: bool,
+    max_layout: Option<BarLayout>,
 }
 
 impl<'a, K: Clone + Hash> SessionBar<'a, K> {
@@ -346,6 +368,7 @@ impl<'a, K: Clone + Hash> SessionBar<'a, K> {
             close: None,
             drag_handle: false,
             one_row: false,
+            max_layout: None,
         }
     }
 }
@@ -435,6 +458,7 @@ impl<'a, K: Clone + Hash, V> SessionBar<'a, K, V> {
             close: self.close,
             drag_handle: self.drag_handle,
             one_row: self.one_row,
+            max_layout: self.max_layout,
         }
     }
 
@@ -471,6 +495,12 @@ impl<'a, K: Clone + Hash, V> SessionBar<'a, K, V> {
     /// Folds labels as a plain card does, then keeps the chrome on the title row while the title still gets three control heights, cut short with an ellipsis, before it moves to a row above; for a card in a pane beside others.
     pub fn one_row(mut self, on: bool) -> Self {
         self.one_row = on;
+        self
+    }
+
+    /// Lays the card out no fuller than `layout` at any width, for a pane short of height; [`BarLayout::Compact`] keeps it to one title line.
+    pub fn max_layout(mut self, layout: BarLayout) -> Self {
+        self.max_layout = Some(layout);
         self
     }
 

@@ -15,7 +15,9 @@ use super::layout::{
     BarLayout, RowPlan, RowWidths, fit_count, nav_steps, nav_text, row_plan, title_span,
 };
 use super::parts::{bar_button, button_caption, icon_button, target, touch};
-use super::{BarButton, SessionBar, SessionBarAction, SessionBarResponse};
+use super::{
+    BarButton, CardAction, ChromeAction, SessionBar, SessionBarAction, SessionBarResponse,
+};
 use crate::chat::icons::ChatIcons;
 use crate::chat::palette::ChatPalette;
 use crate::chat::surface::{SurfaceKind, surface_frame};
@@ -48,15 +50,17 @@ type RenameDraft = (String, bool, u64);
 type Hot = Vec<Rect>;
 
 impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
-    pub fn show(self, ui: &mut Ui) -> Option<SessionBarAction<K, V>> {
+    /// Draws the card; returns what its own controls reported, without the actions of its app chrome.
+    pub fn show(self, ui: &mut Ui) -> Option<SessionBarAction<K>> {
         self.show_response(ui).action
     }
 
-    /// Draws the card; returns its action, how its background was used and its rect.
+    /// Draws the card; returns its action, its chrome's action, how its background was used and its rect.
     pub fn show_response(self, ui: &mut Ui) -> SessionBarResponse<K, V> {
         let id = ui.make_persistent_id(self.id_salt);
         let (_, m) = kit(ui);
-        let layout = BarLayout::for_width(ui.available_width(), m.control_h);
+        let layout =
+            BarLayout::for_width(ui.available_width(), m.control_h).at_most(self.max_layout);
         let mut hot = Hot::new();
         let (mut action, rect, background) = if self.drag_handle {
             let scope = UiBuilder::new()
@@ -74,10 +78,16 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
         if let Some(error) = self.error.as_deref()
             && error_callout(ui, id, error)
         {
-            action = action.or(Some(SessionBarAction::DismissError));
+            action = action.or(Some(SessionBarAction::DismissError.into()));
         }
+        let (action, chrome) = match action {
+            Some(CardAction::Card(action)) => (Some(action), None),
+            Some(CardAction::Chrome(chrome)) => (None, Some(chrome)),
+            None => (None, None),
+        };
         SessionBarResponse {
             action,
+            chrome,
             drag_started,
             clicked,
             rect,
@@ -91,7 +101,7 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
         id: Id,
         layout: BarLayout,
         hot: &mut Hot,
-    ) -> (Option<SessionBarAction<K, V>>, Rect) {
+    ) -> (Option<CardAction<K, V>>, Rect) {
         let (_, m) = kit(ui);
         let margin = Margin::symmetric(m.pad.x as i8, m.gap.y as i8);
         let inner = surface_frame(ui, id, SurfaceKind::SessionCard, margin, |ui| {
@@ -108,7 +118,7 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
         id: Id,
         layout: BarLayout,
         hot: &mut Hot,
-    ) -> Option<SessionBarAction<K, V>> {
+    ) -> Option<CardAction<K, V>> {
         let (_, m) = kit(ui);
         let chrome = self.has_chrome();
         let mut widths = self.row_widths(ui, layout);
@@ -169,7 +179,7 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
         let subtitle = self.subtitle_line(ui, layout);
         let title_rect = Rect::from_x_y_ranges(span, row.y_range());
         let renamed = self.title(ui, id, title_rect, layout, subtitle.is_some(), hot);
-        action = action.or(renamed.map(SessionBarAction::Rename));
+        action = action.or(renamed.map(|name| SessionBarAction::Rename(name).into()));
         if let Some(subtitle) = subtitle {
             let tapped = ui
                 .data(|d| d.get_temp::<bool>(id.with("subtitle")))
@@ -310,7 +320,7 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
         plan: &RowPlan,
         widths: &RowWidths,
         hot: &mut Hot,
-    ) -> (Option<f32>, Option<SessionBarAction<K, V>>) {
+    ) -> (Option<f32>, Option<CardAction<K, V>>) {
         let side = target(ui);
         let mut child = ui.new_child(
             UiBuilder::new()
@@ -326,7 +336,7 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
             hot.push(response.rect);
             right = Some(response.rect.right());
             if response.clicked() {
-                action = action.or(Some(SessionBarAction::Button(button.id.clone())));
+                action = action.or(Some(SessionBarAction::Button(button.id.clone()).into()));
             }
         }
         if let Some(view) = &self.view {
@@ -336,7 +346,7 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
             let (picked, rect) = view.show_in(&mut child, id.with("view"), !plan.view_label);
             hot.push(rect);
             right = Some(rect.right());
-            action = action.or(picked.map(SessionBarAction::View));
+            action = action.or(picked.map(|view| ChromeAction::View(view).into()));
         }
         (right, action)
     }
@@ -352,7 +362,7 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
         plan: &RowPlan,
         widths: &RowWidths,
         hot: &mut Hot,
-    ) -> (f32, Option<SessionBarAction<K, V>>) {
+    ) -> (f32, Option<CardAction<K, V>>) {
         let side = target(ui);
         if plan.split {
             let mut child = right_child(ui, id.with("nav_row"), row, widths.spacing);
@@ -390,9 +400,10 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
         plan: &RowPlan,
         side: f32,
         hot: &mut Hot,
-    ) -> Option<SessionBarAction<K, V>> {
+    ) -> Option<CardAction<K, V>> {
         let nav = self.nav?;
-        nav_group(ui, id, nav, plan.nav_label, side, hot).map(SessionBarAction::Nav)
+        nav_group(ui, id, nav, plan.nav_label, side, hot)
+            .map(|step| SessionBarAction::Nav(step).into())
     }
 
     /// Close, More, trailing and session buttons, laid out right to left.
@@ -404,7 +415,7 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
         plan: &RowPlan,
         widths: &RowWidths,
         hot: &mut Hot,
-    ) -> Option<SessionBarAction<K, V>> {
+    ) -> Option<CardAction<K, V>> {
         let side = target(ui);
         let icons = ChatIcons::get(ui.ctx());
         let mut action = None;
@@ -412,7 +423,7 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
             let close = icon_button(ui, id.with("close"), icons.close, side, false, tip, true);
             hot.push(close.rect);
             if close.clicked() {
-                action = Some(SessionBarAction::Close);
+                action = Some(ChromeAction::Close.into());
             }
         }
         if widths.shows_more(plan) {
@@ -569,7 +580,7 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
         id: Id,
         layout: BarLayout,
         plan: &RowPlan,
-    ) -> Option<SessionBarAction<K, V>> {
+    ) -> Option<CardAction<K, V>> {
         let mut action = None;
         let mut above = false;
         if self.renamable {
@@ -583,7 +594,7 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
                 menu_separator(ui);
             }
             for chip in self.chips {
-                action = action.or(chip_menu(ui, chip));
+                action = action.or(chip_menu(ui, chip).map(Into::into));
             }
             above = true;
         }
@@ -600,7 +611,7 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
                     .show(ui)
                     .clicked();
                 if clicked {
-                    action = action.or(Some(SessionBarAction::Button(button.id.clone())));
+                    action = action.or(Some(SessionBarAction::Button(button.id.clone()).into()));
                 }
             }
             above = true;
@@ -616,7 +627,7 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
     }
 
     /// One centred row of chips; those that do not fit open from a more button.
-    fn chip_row(&self, ui: &mut Ui, id: Id, hot: &mut Hot) -> Option<SessionBarAction<K, V>> {
+    fn chip_row(&self, ui: &mut Ui, id: Id, hot: &mut Hot) -> Option<CardAction<K, V>> {
         let (_, m) = kit(ui);
         let side = target(ui);
         let gap = (m.gap.x * 0.75).round();
@@ -640,7 +651,7 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
         for (i, chip) in self.chips[..shown].iter().enumerate() {
             let (picked, rect) = show_chip(&mut child, id.with(("chip", i)), chip);
             hot.push(rect);
-            action = action.or(picked);
+            action = action.or(picked.map(Into::into));
         }
         if rest {
             let icons = ChatIcons::get(ui.ctx());
@@ -657,7 +668,7 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
             let picked = popup_menu(&more, false, |ui| {
                 let mut picked = None;
                 for chip in &self.chips[shown..] {
-                    picked = picked.or(chip_menu(ui, chip));
+                    picked = picked.or(chip_menu(ui, chip).map(Into::into));
                 }
                 picked
             })
@@ -669,10 +680,10 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
 }
 
 /// The action a switch change reports.
-fn switch_action<K, V>(switch: ViewSwitch) -> SessionBarAction<K, V> {
+fn switch_action<K, V>(switch: ViewSwitch) -> CardAction<K, V> {
     match switch {
-        ViewSwitch::Detail(level) => SessionBarAction::Detail(level),
-        ViewSwitch::Thinking(on) => SessionBarAction::Thinking(on),
+        ViewSwitch::Detail(level) => ChromeAction::Detail(level).into(),
+        ViewSwitch::Thinking(on) => ChromeAction::Thinking(on).into(),
     }
 }
 
@@ -696,13 +707,13 @@ fn buttons_rtl<K: Clone, V>(
     buttons: &[BarButton<'_, K>],
     side: f32,
     hot: &mut Hot,
-) -> Option<SessionBarAction<K, V>> {
+) -> Option<CardAction<K, V>> {
     let mut action = None;
     for (i, button) in buttons.iter().enumerate().rev() {
         let response = bar_button(ui, id.with((kind, i)), button, side);
         hot.push(response.rect);
         if response.clicked() {
-            action = action.or(Some(SessionBarAction::Button(button.id.clone())));
+            action = action.or(Some(SessionBarAction::Button(button.id.clone()).into()));
         }
     }
     action

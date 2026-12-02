@@ -43,6 +43,24 @@ impl BarLayout {
         }
     }
 
+    /// `cap` where it shows less than `self`, else `self`.
+    pub(super) fn at_most(self, cap: Option<Self>) -> Self {
+        match cap {
+            Some(cap) if cap.rank() < self.rank() => cap,
+            _ => self,
+        }
+    }
+
+    /// How much the layout shows: Compact 0 up to Full 3.
+    fn rank(self) -> u8 {
+        match self {
+            Self::Compact => 0,
+            Self::Folded => 1,
+            Self::Elided => 2,
+            Self::Full => 3,
+        }
+    }
+
     /// Whether chips and buttons move into the overflow menu.
     pub fn folds(self) -> bool {
         matches!(self, Self::Folded | Self::Compact)
@@ -219,7 +237,7 @@ impl RowWidths {
     }
 }
 
-/// What the title row of `layout` shows at `avail` points wide, folding parts until the title gets `title_min`; the chrome moves to a row above once the folded title gets less than `split_min`.
+/// What the title row of `layout` shows at `avail` points wide: the switches and the jump label fold until the title gets `title_min`, the view label once the title gets less than `split_min` with it, and the chrome moves to a row above once the folded title gets less than `split_min`.
 pub(super) fn row_plan(
     layout: BarLayout,
     avail: f32,
@@ -245,6 +263,9 @@ pub(super) fn row_plan(
         }
     }
     if w.view > 0.0 {
+        if w.title_room(avail, &plan) >= split_min {
+            return plan;
+        }
         plan.view_label = false;
         if fits(&plan) {
             return plan;
