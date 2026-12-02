@@ -9,14 +9,14 @@ use egui::{
 use egui_theme_kit::chat::{
     Activity, AgentLines, AgentMessage, AppBarAction, ApprovalCard, AttachmentChip, BarButton,
     BoardAction, BoardGroup, CardAction, CardChoice, CardState, ChatAction, ChatAppBar, ChatEntry,
-    ChipKind, Composer, ComposerAction, ComposerMode, ComposerState, CowList, Delivery,
-    DetailLevel, EnterBehavior, Jump, LoadState, MentionCandidate, MentionRef, MentionSource,
-    MenuEntry, MessageNav, NavStep, NewSessionButton, Notice, OptionChip, Payload, PlanCard,
-    PlanStatus, PlanStep, PlusItem, Question, QuestionCard, QuestionForm, QuestionItem, Resolution,
-    SendIntent, SessionBar, SessionBarAction, SessionDrag, SessionList, SessionListAction,
-    SessionRow, SessionSection, SessionStatus, SlashCommand, Tone, Transcript, TranscriptOptions,
-    TranscriptState, UnixMs, UserMessage, ViewItem, ViewMenu, WaitingBoard, WorkItem, WorkKind,
-    WorkStatus, encode,
+    ChipKind, ChromeAction, Composer, ComposerAction, ComposerMode, ComposerState, CowList,
+    Delivery, DetailLevel, EnterBehavior, Jump, LoadState, MentionCandidate, MentionRef,
+    MentionSource, MenuEntry, MessageNav, NavStep, NewSessionButton, Notice, OptionChip, Payload,
+    PlanCard, PlanStatus, PlanStep, PlusItem, Question, QuestionCard, QuestionForm, QuestionItem,
+    Resolution, SendIntent, SessionBar, SessionBarAction, SessionDrag, SessionList,
+    SessionListAction, SessionRow, SessionSection, SessionStatus, SlashCommand, Tone, Transcript,
+    TranscriptOptions, TranscriptState, UnixMs, UserMessage, ViewItem, ViewMenu, WaitingBoard,
+    WorkItem, WorkKind, WorkStatus, encode,
 };
 use egui_theme_kit::controls::{IconBox, PaletteItem, icon_button, icons, toggle, toggle_width};
 use egui_theme_kit::kit::ButtonKind;
@@ -1030,7 +1030,7 @@ impl ChatDemo {
                 };
                 self.push_notice(format!("{what}: {}", session(key).title), Tone::Neutral);
             }
-            Some(SessionListAction::Drag(_)) | None => {}
+            None => {}
         }
     }
 
@@ -1117,6 +1117,7 @@ impl ChatDemo {
             );
         }
         self.on_bar(response.action, wide);
+        self.on_chrome(response.chrome);
         ui.add_space(4.0);
         if self.settings {
             ui.horizontal(|ui| {
@@ -1289,18 +1290,24 @@ impl ChatDemo {
             .collect()
     }
 
-    fn on_bar(&mut self, action: Option<SessionBarAction<Ctl, View>>, wide: bool) {
+    fn on_chrome(&mut self, action: Option<ChromeAction<View>>) {
         match action {
-            Some(SessionBarAction::Rename(title)) => self.title = title,
-            Some(SessionBarAction::View(view)) => self.view = view,
-            Some(SessionBarAction::Detail(detail)) => self.detail = detail,
-            Some(SessionBarAction::Thinking(on)) => self.thinking = on,
-            Some(SessionBarAction::Button(Ctl::Sessions)) => self.toggle_sidebar(wide),
-            Some(SessionBarAction::Button(Ctl::Settings)) => self.settings = !self.settings,
-            Some(SessionBarAction::Close) => {
+            Some(ChromeAction::View(view)) => self.view = view,
+            Some(ChromeAction::Detail(detail)) => self.detail = detail,
+            Some(ChromeAction::Thinking(on)) => self.thinking = on,
+            Some(ChromeAction::Close) => {
                 self.open.clear();
                 self.push_notice("Closed the panes beside".into(), Tone::Neutral);
             }
+            _ => {}
+        }
+    }
+
+    fn on_bar(&mut self, action: Option<SessionBarAction<Ctl>>, wide: bool) {
+        match action {
+            Some(SessionBarAction::Rename(title)) => self.title = title,
+            Some(SessionBarAction::Button(Ctl::Sessions)) => self.toggle_sidebar(wide),
+            Some(SessionBarAction::Button(Ctl::Settings)) => self.settings = !self.settings,
             Some(SessionBarAction::Chip { id, choice }) => match id {
                 Ctl::Model => self.model = choice,
                 Ctl::Access => self.access = choice,

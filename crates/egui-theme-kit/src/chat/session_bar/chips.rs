@@ -121,11 +121,11 @@ fn tone_ink(tone: Tone, p: &ChatPalette) -> (egui::Color32, egui::Color32) {
 }
 
 /// Draws `chip` under `id`; returns what a click or its menu produced, and the chip's rect.
-pub(super) fn show_chip<K: Clone, V>(
+pub(super) fn show_chip<K: Clone>(
     ui: &mut Ui,
     id: Id,
     chip: &OptionChip<'_, K>,
-) -> (Option<SessionBarAction<K, V>>, Rect) {
+) -> (Option<SessionBarAction<K>>, Rect) {
     let parts = parts(ui, chip);
     let size = vec2(width_of(ui, &parts), target(ui));
     let (_, rect) = ui.allocate_space(size);
@@ -247,10 +247,10 @@ fn paint_chip<K>(ui: &Ui, rect: Rect, response: &Response, chip: &OptionChip<'_,
 }
 
 /// `chip` as rows of an open menu; returns what a pick produced.
-pub(super) fn chip_menu<K: Clone, V>(
+pub(super) fn chip_menu<K: Clone>(
     ui: &mut Ui,
     chip: &OptionChip<'_, K>,
-) -> Option<SessionBarAction<K, V>> {
+) -> Option<SessionBarAction<K>> {
     let text = caption(chip);
     let row = MenuItem::new(&text).icon(chip.icon);
     match &chip.kind {
