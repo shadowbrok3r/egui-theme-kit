@@ -1254,10 +1254,10 @@ fn the_row_plan_folds_the_switches_then_the_jump_label_then_the_view_label_then_
     let full = RowPlan::defaults(BarLayout::Full);
     assert!(full.view_group && full.buttons && full.nav_label && full.view_label);
     let wide = room(&full, 2000.0);
-    assert_eq!(row_plan(BarLayout::Full, 2000.0, &w, 144.0), full);
+    assert_eq!(row_plan(BarLayout::Full, 2000.0, &w, 144.0, 144.0), full);
 
     let at = |extra: f32| 2000.0 - wide + 144.0 + extra;
-    let folded = row_plan(BarLayout::Full, at(-1.0), &w, 144.0);
+    let folded = row_plan(BarLayout::Full, at(-1.0), &w, 144.0, 144.0);
     assert!(!folded.view_group && folded.nav_label && folded.view_label && !folded.split);
     assert!(w.shows_more(&folded), "the folded switches open from More");
 
@@ -1276,28 +1276,31 @@ fn the_row_plan_folds_the_switches_then_the_jump_label_then_the_view_label_then_
     };
     assert!(step(unlabelled) > step(no_switches) && step(slim) > step(unlabelled));
     let short = |plan: RowPlan| 1000.0 - step(plan) + 144.0 - 1.0;
-    let plan = row_plan(BarLayout::Full, short(no_switches), &w, 144.0);
+    let plan = row_plan(BarLayout::Full, short(no_switches), &w, 144.0, 144.0);
     assert_eq!(plan, unlabelled);
-    let plan = row_plan(BarLayout::Full, short(unlabelled), &w, 144.0);
+    let plan = row_plan(BarLayout::Full, short(unlabelled), &w, 144.0, 144.0);
     assert_eq!(plan, slim);
-    let split = row_plan(BarLayout::Full, short(slim), &w, 144.0);
+    let split = row_plan(BarLayout::Full, short(slim), &w, 144.0, 144.0);
     assert!(split.split && split.view_label, "{split:?}");
-    let tight = row_plan(BarLayout::Compact, 200.0, &w, 144.0);
+    let tight = row_plan(BarLayout::Compact, 200.0, &w, 144.0, 144.0);
     assert!(tight.split && !tight.view_label, "{tight:?}");
 
     let elided = RowPlan::defaults(BarLayout::Elided);
     assert!(!elided.view_group && elided.buttons && elided.status_label);
-    assert_eq!(row_plan(BarLayout::Elided, 2000.0, &w, 144.0), elided);
+    assert_eq!(
+        row_plan(BarLayout::Elided, 2000.0, &w, 144.0, 144.0),
+        elided
+    );
 
     let folded = RowPlan::defaults(BarLayout::Folded);
     assert!(!folded.buttons && folded.nav_label && !folded.view_group);
     let room = w.title_room(1000.0, &folded);
-    let roomy = row_plan(BarLayout::Folded, 1000.0 - room + 144.0, &w, 144.0);
+    let roomy = row_plan(BarLayout::Folded, 1000.0 - room + 144.0, &w, 144.0, 144.0);
     assert_eq!(
         roomy, folded,
         "the jump keeps its label while the title fits"
     );
-    let tight = row_plan(BarLayout::Folded, 1000.0 - room + 143.0, &w, 144.0);
+    let tight = row_plan(BarLayout::Folded, 1000.0 - room + 143.0, &w, 144.0, 144.0);
     assert!(
         !tight.nav_label && tight.view_label && !tight.split,
         "{tight:?}"
@@ -1306,10 +1309,16 @@ fn the_row_plan_folds_the_switches_then_the_jump_label_then_the_view_label_then_
     let compact = RowPlan::defaults(BarLayout::Compact);
     assert!(!compact.status_label && !compact.nav_label && !compact.buttons);
     let room = w.title_room(1000.0, &compact);
-    let slim = row_plan(BarLayout::Compact, 1000.0 - room + 143.0, &w, 144.0);
+    let slim = row_plan(BarLayout::Compact, 1000.0 - room + 143.0, &w, 144.0, 144.0);
     assert!(!slim.view_label && !slim.split, "{slim:?}");
     let slim_room = w.title_room(1000.0, &slim);
-    let split = row_plan(BarLayout::Compact, 1000.0 - slim_room + 143.0, &w, 144.0);
+    let split = row_plan(
+        BarLayout::Compact,
+        1000.0 - slim_room + 143.0,
+        &w,
+        144.0,
+        144.0,
+    );
     assert!(split.split && split.view_label, "{split:?}");
 }
 
@@ -2367,6 +2376,22 @@ impl Laid {
     fn title_room(&self, gap: f32) -> f32 {
         self.jump - self.status.right() - 2.0 * gap
     }
+
+    /// The card, every part and the jump group's left edge.
+    fn parts(&self) -> ([Rect; 9], f32) {
+        let parts = [
+            self.card,
+            self.view,
+            self.status,
+            self.title,
+            self.prev,
+            self.next,
+            self.tools,
+            self.more,
+            self.close,
+        ];
+        (parts, self.jump)
+    }
 }
 
 #[test]
@@ -2475,8 +2500,38 @@ fn the_view_menu_keeps_its_label_on_one_row_when_the_title_keeps_its_room() {
     }
     let (width, room) = labelled.expect("the view menu never shows its label on one row");
     assert!(
-        room >= 3.0 * m.control_h - 0.5,
+        room >= 6.0 * m.control_h - 0.5,
         "the label took the title's room at {width}: {room}"
+    );
+}
+
+#[test]
+fn a_one_row_card_folds_its_labels_where_a_card_that_splits_does() {
+    let (ctx, plain_ctx) = (context(), context());
+    let (card, plain) = (pane_card(true), pane_card(false));
+    let mut compared = 0;
+    let mut width = 300.0;
+    while width <= 700.0 {
+        let laid = Laid::of(&plain_ctx, &plain, width);
+        if laid.one_row() {
+            let (texts, _, _) = settle(&ctx, &card, width, false);
+            let (plain_texts, _, _) = settle(&plain_ctx, &plain, width, false);
+            assert_eq!(
+                texts, plain_texts,
+                "{width}: a one-row card paints other texts"
+            );
+            assert_eq!(
+                Laid::of(&ctx, &card, width).parts(),
+                laid.parts(),
+                "{width}: a one-row card lays out its row otherwise"
+            );
+            compared += 1;
+        }
+        width += 4.0;
+    }
+    assert!(
+        compared > 20,
+        "the plain card is one row at {compared} widths"
     );
 }
 
@@ -2507,11 +2562,20 @@ fn drag_app_bar(
     from: Pos2,
     steps: &[egui::Vec2],
 ) -> Vec<AppBarResponse<u8, &'static str>> {
+    drag_bar(ctx, 600.0, from, steps, |ui| handle_bar(ui, views, drag))
+}
+
+/// Presses at `from` in frames `width` wide, moves by each of `steps`, then releases; returns what `bar` reported.
+fn drag_bar(
+    ctx: &Context,
+    width: f32,
+    from: Pos2,
+    steps: &[egui::Vec2],
+    mut bar: impl FnMut(&mut Ui) -> AppBarResponse<u8, &'static str>,
+) -> Vec<AppBarResponse<u8, &'static str>> {
     let mut out = Vec::new();
     let mut run = |events: Vec<Event>| {
-        frame(ctx, 600.0, events, |ui| {
-            out.push(handle_bar(ui, views, drag))
-        });
+        frame(ctx, width, events, |ui| out.push(bar(ui)));
     };
     run(vec![Event::PointerMoved(from), press(from, true)]);
     for step in steps {
@@ -2575,6 +2639,72 @@ fn an_app_bar_with_a_drag_handle_drags_from_its_background_and_never_from_its_co
     assert!(
         row.contains_rect(view) && row.contains_rect(close),
         "{row:?}"
+    );
+}
+
+/// Draws a draggable app bar with the view menu, the detail and Thinking switches and a close button.
+fn switch_bar(ui: &mut Ui, views: &[ViewItem<'static, u8>]) -> AppBarResponse<u8, &'static str> {
+    let close = [BarButton::new("close", icons::X, CLOSE_TIP)];
+    let (mut detail, mut thinking) = (DetailLevel::Simple, true);
+    ChatAppBar::new("app")
+        .view(ViewMenu::new(0, views))
+        .detail(&mut detail)
+        .thinking(&mut thinking)
+        .trailing(&close)
+        .drag_handle(true)
+        .show_response(ui, |_| {})
+}
+
+/// Settles the switch bar `width` wide; returns its texts and its id.
+fn settle_switch_bar(
+    ctx: &Context,
+    views: &[ViewItem<'static, u8>],
+    width: f32,
+) -> (Vec<(String, Rect)>, Id) {
+    let mut texts = Vec::new();
+    let mut id = None;
+    for _ in 0..3 {
+        texts = frame(ctx, width, Vec::new(), |ui| {
+            id = Some(ui.make_persistent_id(IdSalt::new("app")));
+            let _ = switch_bar(ui, views);
+        });
+    }
+    (texts, id.expect("the frame ran"))
+}
+
+#[test]
+fn an_app_bar_with_a_drag_handle_never_drags_from_its_view_switches() {
+    let views = views();
+    let ctx = context();
+    let steps = [vec2(3.0, 0.0), vec2(20.0, 2.0), vec2(40.0, 4.0)];
+    let starts =
+        |out: &[AppBarResponse<u8, &'static str>]| out.iter().filter(|r| r.drag_started).count();
+    let (texts, id) = settle_switch_bar(&ctx, &views, 900.0);
+    let view = rect_of_id(&ctx, id.with("view"));
+    let simple = rect_of(&texts, "Simple");
+    let bare = Pos2::new((view.right() + simple.left()) / 2.0, view.center().y);
+    let out = drag_bar(&ctx, 900.0, bare, &steps, |ui| switch_bar(ui, &views));
+    assert_eq!(starts(&out), 1, "a drag from bare background: {out:?}");
+    for name in ["Thinking", "Simple", "Detailed"] {
+        let from = rect_of(&texts, name).center();
+        let out = drag_bar(&ctx, 900.0, from, &steps, |ui| switch_bar(ui, &views));
+        assert_eq!(
+            starts(&out),
+            0,
+            "a press on {name:?} dragged the bar: {out:?}"
+        );
+    }
+
+    let (texts, id) = settle_switch_bar(&ctx, &views, 400.0);
+    assert!(!has(&texts, "Thinking"), "the switches show at 400");
+    let options = rect_of_id(&ctx, id.with("view_options"));
+    let out = drag_bar(&ctx, 400.0, options.center(), &steps, |ui| {
+        switch_bar(ui, &views)
+    });
+    assert_eq!(
+        starts(&out),
+        0,
+        "a press on View options dragged the bar: {out:?}"
     );
 }
 

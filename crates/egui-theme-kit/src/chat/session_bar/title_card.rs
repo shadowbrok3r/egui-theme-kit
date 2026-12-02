@@ -28,7 +28,7 @@ use crate::controls::{
 
 /// Narrowest centred title, in control heights, before it moves into the room between the groups.
 const TITLE_MIN: f32 = 6.0;
-/// Narrowest title, in control heights, a card kept to one row leaves before its chrome moves to a row above.
+/// Narrowest folded title, in control heights, a card kept to one row leaves before its chrome moves to a row above.
 const ONE_ROW_TITLE_MIN: f32 = 3.0;
 /// Gap between the status dot and its label.
 const DOT_GAP: f32 = 2.0;
@@ -114,7 +114,7 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
         let mut widths = self.row_widths(ui, layout);
         let plan = if chrome {
             widths.status_label = self.held_status(ui, id, widths.status_label);
-            let title_min = if self.one_row {
+            let split_min = if self.one_row {
                 ONE_ROW_TITLE_MIN
             } else {
                 TITLE_MIN
@@ -123,7 +123,8 @@ impl<K: Clone + Hash, V: Clone + PartialEq> SessionBar<'_, K, V> {
                 layout,
                 ui.available_width(),
                 &widths,
-                title_min * m.control_h,
+                TITLE_MIN * m.control_h,
+                split_min * m.control_h,
             )
         } else {
             RowPlan::defaults(layout)

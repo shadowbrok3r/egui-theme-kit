@@ -219,8 +219,14 @@ impl RowWidths {
     }
 }
 
-/// What the title row of `layout` shows at `avail` points wide, folding parts until the title gets `title_min`.
-pub(super) fn row_plan(layout: BarLayout, avail: f32, w: &RowWidths, title_min: f32) -> RowPlan {
+/// What the title row of `layout` shows at `avail` points wide, folding parts until the title gets `title_min`; the chrome moves to a row above once the folded title gets less than `split_min`.
+pub(super) fn row_plan(
+    layout: BarLayout,
+    avail: f32,
+    w: &RowWidths,
+    title_min: f32,
+    split_min: f32,
+) -> RowPlan {
     let mut plan = RowPlan::defaults(layout);
     let fits = |plan: &RowPlan| w.title_room(avail, plan) >= title_min;
     if fits(&plan) {
@@ -243,6 +249,9 @@ pub(super) fn row_plan(layout: BarLayout, avail: f32, w: &RowWidths, title_min: 
         if fits(&plan) {
             return plan;
         }
+    }
+    if w.title_room(avail, &plan) >= split_min {
+        return plan;
     }
     if w.leading + w.view + w.trailing + w.close > 0.0 {
         plan.split = true;

@@ -468,7 +468,7 @@ impl<'a, K: Clone + Hash, V> SessionBar<'a, K, V> {
         self
     }
 
-    /// Keeps the chrome on the title row while the title still gets three control heights, cut short with an ellipsis, before it moves to a row above; for a card in a pane beside others.
+    /// Folds labels as a plain card does, then keeps the chrome on the title row while the title still gets three control heights, cut short with an ellipsis, before it moves to a row above; for a card in a pane beside others.
     pub fn one_row(mut self, on: bool) -> Self {
         self.one_row = on;
         self
