@@ -2,7 +2,6 @@
 
 use egui::{Align, Layout, Rect, Sense, Stroke, TextFormat, Ui, Vec2, pos2, text::LayoutJob, vec2};
 
-use super::DetailLevel;
 use super::bubble::markdown_lines;
 use super::entry::{WorkItem, WorkKind, WorkStatus};
 use super::group::{WorkStats, work_summary};
@@ -14,25 +13,17 @@ use super::shell;
 use crate::chat::types::{format_duration, item_id};
 use crate::controls::{Icon, icons};
 
-/// Whether a group opens without a user choice.
-pub(crate) fn auto_open(stats: &WorkStats, detail: DetailLevel) -> bool {
-    match detail {
-        DetailLevel::Simple => stats.failed > 0,
-        DetailLevel::Detailed => stats.failed > 0 || stats.running,
-    }
-}
-
-/// Draws a work group keyed `key`, open as `chosen` or by [`auto_open`]; returns a new choice when the header was tapped.
+/// Draws a work group keyed `key`, open when `chosen` is; returns a new choice when the header was tapped.
 pub(crate) fn group(
     ui: &mut Ui,
     rc: &mut RowCx<'_>,
     key: &str,
     items: &[WorkItem<'_>],
-    chosen: Option<bool>,
+    chosen: bool,
 ) -> Option<bool> {
     let stats = WorkStats::of(items, rc.options.now);
     let lines = rc.options.show_thinking || items.iter().any(|i| i.kind != WorkKind::Reasoning);
-    let open = lines && chosen.unwrap_or_else(|| auto_open(&stats, rc.options.detail));
+    let open = lines && chosen;
     let mut choice = None;
     if header(ui, rc, key, &stats, open, lines) {
         choice = Some(!open);
@@ -346,25 +337,4 @@ fn diff(ui: &mut Ui, rc: &mut RowCx<'_>, body: &str) {
             markdown::more_note(ui, rc, left);
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn groups_open_on_failure_and_in_detail_while_running() {
-        let running = WorkStats {
-            running: true,
-            ..WorkStats::default()
-        };
-        let failed = WorkStats {
-            failed: 1,
-            ..WorkStats::default()
-        };
-        assert!(!auto_open(&running, DetailLevel::Simple));
-        assert!(auto_open(&running, DetailLevel::Detailed));
-        assert!(auto_open(&failed, DetailLevel::Simple));
-        assert!(!auto_open(&WorkStats::default(), DetailLevel::Detailed));
-    }
 }

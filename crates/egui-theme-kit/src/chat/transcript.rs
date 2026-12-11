@@ -138,10 +138,10 @@ impl TranscriptSource for Vec<ChatEntry<'_>> {
 /// How much of the agent's work the transcript shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DetailLevel {
-    /// Work groups stay closed unless a call failed.
+    /// Work groups start closed.
     #[default]
     Simple,
-    /// Work groups open while a call runs or after one failed.
+    /// Work groups start open.
     Detailed,
 }
 
@@ -216,6 +216,8 @@ pub struct TranscriptState {
     pending: Option<Jump>,
     stick_frames: u32,
     group_open: HashMap<String, bool>,
+    /// The open state last tapped on a work group, which new groups start with.
+    group_default: Option<bool>,
     heights: HashMap<u64, Height>,
     /// Row key hash and how far the viewport top is into that row.
     anchor: Option<(u64, f32)>,
@@ -234,6 +236,7 @@ impl Default for TranscriptState {
             pending: None,
             stick_frames: 0,
             group_open: HashMap::new(),
+            group_default: None,
             heights: HashMap::new(),
             anchor: None,
             anchor_mark: None,
@@ -262,12 +265,12 @@ impl TranscriptState {
         self.following = true;
     }
 
-    /// The user's open choice for the work group keyed `key`, if any.
+    /// The open state held for the work group keyed `key`, if it has been shown or set.
     pub fn group_open(&self, key: &str) -> Option<bool> {
         self.group_open.get(key).copied()
     }
 
-    /// Opens or closes the work group keyed `key`; `None` returns it to automatic.
+    /// Opens or closes the work group keyed `key`; `None` gives it the default again.
     pub fn set_group_open(&mut self, key: &str, open: Option<bool>) {
         match open {
             Some(open) => self.group_open.insert(key.to_owned(), open),
@@ -379,7 +382,7 @@ fn find_row(rows: &[Row], hash: u64) -> Option<usize> {
         .or_else(|| rows.iter().position(|r| r.members.contains(&hash)))
 }
 
-/// The open choice stored under the first key of the group over `range` that has one.
+/// The open state stored under the first key of the group over `range` that has one.
 fn group_choice<S: TranscriptSource + ?Sized>(
     state: &TranscriptState,
     src: &S,
@@ -391,6 +394,13 @@ fn group_choice<S: TranscriptSource + ?Sized>(
     range
         .into_iter()
         .find_map(|i| state.group_open.get(src.key(i).as_ref()).copied())
+}
+
+/// Open state of a group without a stored one: the last tapped state, else the detail level's.
+fn group_default(state: &TranscriptState, detail: DetailLevel) -> bool {
+    state
+        .group_default
+        .unwrap_or(detail == DetailLevel::Detailed)
 }
 
 impl<'a> Transcript<'a> {
@@ -505,7 +515,10 @@ impl<'a> Transcript<'a> {
                 let key = src.key(first(&run));
                 let (chosen, members) = match &run {
                     Run::Work(range) => (
-                        group_choice(state, src, range.clone()),
+                        Some(
+                            group_choice(state, src, range.clone())
+                                .unwrap_or_else(|| group_default(state, self.options.detail)),
+                        ),
                         range
                             .clone()
                             .skip(1)
@@ -965,11 +978,18 @@ fn draw_row<S: TranscriptSource + ?Sized>(
                 ChatEntry::Divider { caption, .. } => bubble::divider(ui, rc, caption),
                 ChatEntry::Work(item) => {
                     let key = item.key.to_string();
-                    let chosen = state.group_open.get(&key).copied();
-                    if let Some(open) =
-                        work::group(ui, rc, &key, std::slice::from_ref(item), chosen)
+                    let open = match state.group_open.get(&key) {
+                        Some(&open) => open,
+                        None => {
+                            let open = group_default(state, rc.options.detail);
+                            state.group_open.insert(key.clone(), open);
+                            open
+                        }
+                    };
+                    if let Some(open) = work::group(ui, rc, &key, std::slice::from_ref(item), open)
                     {
                         state.group_open.insert(key, open);
+                        state.group_default = Some(open);
                     }
                 }
                 ChatEntry::Approval(_) | ChatEntry::Question(_) | ChatEntry::Plan(_) => {
@@ -993,9 +1013,17 @@ fn draw_row<S: TranscriptSource + ?Sized>(
                 })
                 .collect();
             let key = src.key(range.start).into_owned();
-            let chosen = group_choice(state, src, range.clone());
-            if let Some(open) = work::group(ui, rc, &key, &items, chosen) {
+            let open = match group_choice(state, src, range.clone()) {
+                Some(open) => open,
+                None => {
+                    let open = group_default(state, rc.options.detail);
+                    state.group_open.insert(key.clone(), open);
+                    open
+                }
+            };
+            if let Some(open) = work::group(ui, rc, &key, &items, open) {
                 state.group_open.insert(key, open);
+                state.group_default = Some(open);
             }
         }
     }

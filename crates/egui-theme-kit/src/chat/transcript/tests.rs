@@ -309,17 +309,51 @@ fn every_entry_kind_draws_in_both_detail_levels_with_and_without_thinking() {
 }
 
 #[test]
-fn group_auto_open_follows_the_detail_level() {
-    let running = [work("r0", WorkKind::Tool, WorkStatus::Running)];
-    let stats = WorkStats::of(
-        running.iter().filter_map(|e| match e {
-            ChatEntry::Work(w) => Some(w),
-            _ => None,
-        }),
-        None,
+fn a_group_keeps_its_open_state_as_its_calls_run_and_end() {
+    for detail in [DetailLevel::Simple, DetailLevel::Detailed] {
+        let options = TranscriptOptions {
+            detail,
+            ..TranscriptOptions::default()
+        };
+        let ctx = Context::default();
+        let mut state = TranscriptState::default();
+        let start = detail == DetailLevel::Detailed;
+        for status in [WorkStatus::Running, WorkStatus::Ok, WorkStatus::Failed] {
+            let entries = [work("w0", WorkKind::Tool, status)];
+            run(&ctx, &mut state, &entries, options, None, 2);
+            assert_eq!(state.group_open("w0"), Some(start), "{detail:?} {status:?}");
+        }
+    }
+}
+
+#[test]
+fn new_groups_start_as_the_last_group_was_set() {
+    let ctx = Context::default();
+    let mut state = TranscriptState::default();
+    let options = TranscriptOptions {
+        detail: DetailLevel::Detailed,
+        ..TranscriptOptions::default()
+    };
+    let first = [work("w0", WorkKind::Tool, WorkStatus::Ok)];
+    run(&ctx, &mut state, &first, options, None, 2);
+    assert_eq!(state.group_open("w0"), Some(true));
+    state.group_default = Some(false);
+    let both = [
+        work("w0", WorkKind::Tool, WorkStatus::Ok),
+        user("u1", "next".into()),
+        work("w1", WorkKind::Tool, WorkStatus::Running),
+    ];
+    run(&ctx, &mut state, &both, options, None, 2);
+    assert_eq!(
+        state.group_open("w0"),
+        Some(true),
+        "a shown group keeps its state"
     );
-    assert!(work::auto_open(&stats, DetailLevel::Detailed));
-    assert!(!work::auto_open(&stats, DetailLevel::Simple));
+    assert_eq!(
+        state.group_open("w1"),
+        Some(false),
+        "a new group starts as last set"
+    );
 }
 
 fn long_history(n: usize) -> Vec<ChatEntry<'static>> {
@@ -1649,7 +1683,10 @@ fn content_growing_above_the_view_inside_its_row_leaves_the_view_still() {
         shapes = frame_with_lines(&ctx, &mut state, &entries, &blocks, wheel_input(0.0));
     }
     let before = text_top(&shapes, "b4").expect("the fifth block is on screen");
-    assert!(text_top(&shapes, "b2").is_none(), "the growing blocks are on screen, so this tests nothing");
+    assert!(
+        text_top(&shapes, "b2").is_none(),
+        "the growing blocks are on screen, so this tests nothing"
+    );
     for n in 0..3 {
         blocks.heights.borrow_mut().insert(format!("b{n}"), 300.0);
     }
