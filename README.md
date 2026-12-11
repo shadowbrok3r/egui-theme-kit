@@ -15,6 +15,7 @@ A theme and styling system for [egui](https://github.com/emilk/egui) apps, insta
 - **Control kit, title bar and logger (optional).** Painted buttons, toggles, fields, list rows, meters, section headers and a glass card; a custom window title bar with caption buttons, drag and resize edges; an in-app log viewer. Icons are caller-provided, so any icon crate works; with `icon-pack`, `egui-icon-pack` icons convert directly, and `TextButton::icon_tint` / `MenuItem::icon_tone` colour an icon apart from its label.
 - **Dashboard and app widgets (optional).** Ring gauges with warn/danger thresholds, sparklines, multi-series line charts with legend and hover values, big value readouts, stat tiles with deltas and sparklines, action tiles, icon chips, status chips, avatars with a stable hue per name, check rows and responsive tile grids; sidebar `NavItem` rows with counts, status dots and an icon-only collapsed mode; a stepper and timeline rows; pulsing `StatusDot`s and `Kbd` keycap hints; a segmented `CodeInput` for one-time and pairing codes (paste, IME and mobile keyboards); a fuzzy-search `CommandPalette` (Ctrl+K) that fits a phone screen; and, with `qr`, a `QrCode` widget. Every one of them is in the controls gallery.
 - **Chrome for companion crates.** `egui_dock` styling, `egui-data-table` selection colors, `egui-toast` notifications, including toasts with an action button such as Undo.
+- **Split panes (optional).** With `tiles`, the `tiling` module draws an `egui_tiles` tree in the kit look: drop a payload of your own type on a pane edge to split it or on its centre to replace it, move panes by a handle without ever stacking tabs, close panes with their space handed to a neighbour, and keep each pane's widget state through splits and closes. `cargo run -p egui-theme-kit --example tiles --features tiles` shows panes and a session list to drag from; the Theme window's Tools tab opens a live preview.
 - **Frosted glass.** Real GPU backdrop blur behind floating surfaces, with a kill switch and a flat-fill fallback.
 - **Debug panel.** Ctrl+Alt+T (`debug_panel::set_shortcut` changes or removes it) opens a Theme window: presets, density, text size, glass dials, token swatches, widget gallery, JSON editor and frame timings.
 - **CLI switches.** `--theme <file>`, `--theme-dump`, `--theme-panel`, `--no-frost`.
@@ -60,6 +61,7 @@ egui-theme-kit = { git = "https://github.com/shadowbrok3r/egui-theme-kit", rev =
 | `logger` | no | in-app log viewer (implies `controls`) |
 | `icon-pack` | no | `From<egui_icon_pack::Icon>` for `controls::Icon`, a duotone pair when the pack carries a duo layer (implies `controls`) |
 | `qr` | no | `controls::QrCode`, a QR code painted from a string as dark modules on a light tile, with the pure-Rust `qrcode` crate (implies `controls`) |
+| `tiles` | no | `tiling` and `tiles_style`: split panes on `egui_tiles` from crates.io with kit chrome, drops from outside the tree, and split, move and close helpers; re-exports `egui_tiles` |
 
 The defaults match the author's apps, which use every one of these companions. For a smaller dependency tree use `default-features = false` and enable what you need; the core (tokens, metrics, fonts, widget theme, presets, saved themes, debug panel) needs only `egui`, `egui_extras` and a few small crates (`serde`, `serde_json`, `anyhow`, `log`). An eframe app adds `eframe` (or `glass`, which implies it) for `init(cc)` and eframe storage.
 
@@ -203,6 +205,27 @@ ui.add(egui::Button::new("Plain").with_class(widget_theme::STOCK));
 ```
 
 `primary_button`, `danger_button`, `ghost_button` and `kit::button(ButtonKind, text)` are shorthands. `widget_theme::set_enabled(ctx, false)` switches the kit look off until the context's memory is reset.
+
+## Chat widgets
+
+With `chat`, the `chat` module holds a transcript, a composer, a session title card, an app bar and a session list. Each widget takes borrowed app data and returns an action. `cargo run -p egui-theme-kit --example chat_demo --features chat,chat-json` shows them all.
+
+- **`SessionBar`**, the title card of the open session: status, a centred title you can rename, a subtitle, option chips, session buttons and a jump through your own messages. It can also carry a pane's chrome:
+  - `.leading(&[BarButton])` adds buttons such as the drawer toggle, and `.view(ViewMenu)` adds the page dropdown.
+  - `.detail(level)` adds the Simple and Detailed switch, and `.thinking(on)` adds the Thinking switch.
+  - `.trailing(&[BarButton])` adds buttons such as a tool calls toggle, and `.closable(tip)` adds a close button.
+  - `.drag_handle(true)` makes the card's background a drag handle.
+  - `.one_row(true)` keeps the chrome on the title row of a narrow card, as in a pane beside others, while the title still gets three control heights, cut short with an ellipsis; the switches and the jump label fold at the same widths as without it, and the view menu keeps its label while the title keeps those three heights.
+  - `.max_layout(layout)` lays the card out no fuller than `layout` at any width, as for a pane stacked under another; `BarLayout::Compact` keeps it to one title line.
+
+  Leading and trailing buttons, the view menu and close never fold. As the card narrows, the switches, session buttons and chips fold into More, the jump drops its label and the view menu shows only its icon and count. A phone-width card then moves its chrome to a row above the title. The card measures the status label with every digit at its widest and every number at least two digits long, and keeps, for each status, the widest label it has shown for the session, so a ticking timer does not reflow it. `show` returns what the card's own controls did (`SessionBarAction`, unchanged). `show_response` returns that action, the chrome's action (`ChromeAction`: a view picked, a switch changed or Close), whether a background drag started (it needs a press outside every control and movement past the click distance), whether the background was clicked, and the card's rect. A press just beside a button still reaches the button. Every id comes from the card's salt, so two cards can share a frame, one per pane.
+- **`ChatAppBar`**, the flat bar for pages that show no session: view menu, switches and trailing buttons. `.drag_handle(true)` makes its background a drag handle as on the card, and `show_response` reports the action, a background drag start or click, and the bar's row; a press on the leading content, the view menu or a button never drags it.
+- **`SessionList`**, pinned rows and foldable sections of sessions:
+  - Rows can nest sub-agents as a tree.
+  - The list can show a search field, row menus and an icon-only mode.
+  - `.open_keys(&keys)` marks rows open in other panes with a faint accent bar and keeps their parents unfolded.
+  - `.draggable(on)` turns rows into drag sources. A drag carries a `SessionDrag(key)` payload, and `show_response` reports the dragged row's key in `dragged`; `show` and `SessionListAction` are unchanged. The kit does not check the screen: pass `false` on a touch screen, where a dragging row takes over the list's drag-to-scroll. `.row_draggable(&|key| ..)` keeps rows such as pinned actions out of it.
+  - `paint_drag_ghost(ui, id, title, status)` paints the pill a dragged row shows beside the pointer, for drag sources of your own.
 
 ## Fonts and icons
 

@@ -42,6 +42,7 @@ Dependencies are fetched by Cargo and are not redistributed in this repository. 
 |---|---|
 | `egui`, `eframe`, `egui_extras` (emilk/egui) | MIT OR Apache-2.0 |
 | `egui_dock`, `egui-data-table`, `egui-toast` (forks on the `egui-037` branch) | MIT |
+| `egui_tiles` (rerun-io/egui_crates), with the `tiles` feature | MIT OR Apache-2.0 |
 | `rfd` | MIT |
 | `directories` | MIT OR Apache-2.0 |
 | `egui-phosphor` | MIT OR Apache-2.0; used by tests and examples only, not part of the library |

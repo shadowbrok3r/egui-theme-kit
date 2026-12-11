@@ -20,6 +20,20 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     Toggle::new(on, label).show(ui)
 }
 
+/// Width a [`Toggle`] labelled `label` takes.
+pub fn toggle_width(ui: &Ui, label: &str) -> f32 {
+    labelled_width((!label.is_empty()).then(|| {
+        text_galley(ui, label, TextStyle::Body.resolve(ui.style()))
+            .size()
+            .x
+    }))
+}
+
+/// Width of the track and a label `text_w` wide, if any.
+fn labelled_width(text_w: Option<f32>) -> f32 {
+    whole(TRACK_W + text_w.map_or(0.0, |w| LABEL_GAP + w))
+}
+
 /// A pill switch with an optional label on either side.
 pub struct Toggle<'a> {
     on: &'a mut bool,
@@ -52,9 +66,8 @@ impl<'a> Toggle<'a> {
         let (t, m) = kit(ui);
         let text = (!label.is_empty())
             .then(|| text_galley(ui, label, TextStyle::Body.resolve(ui.style())));
-        let label_w = text.as_ref().map_or(0.0, |g| LABEL_GAP + g.size().x);
-        let (rect, mut response) =
-            ui.allocate_exact_size(vec2(whole(TRACK_W + label_w), m.control_h), Sense::click());
+        let w = labelled_width(text.as_ref().map(|g| g.size().x));
+        let (rect, mut response) = ui.allocate_exact_size(vec2(w, m.control_h), Sense::click());
         if response.clicked() {
             *on = !*on;
             response.mark_changed();
