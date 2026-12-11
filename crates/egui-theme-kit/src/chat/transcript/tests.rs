@@ -327,6 +327,21 @@ fn a_group_keeps_its_open_state_as_its_calls_run_and_end() {
 }
 
 #[test]
+fn changing_the_detail_level_resets_every_group() {
+    let ctx = Context::default();
+    let mut state = TranscriptState::default();
+    let entries = [work("w0", WorkKind::Tool, WorkStatus::Ok)];
+    let at = |detail| TranscriptOptions {
+        detail,
+        ..TranscriptOptions::default()
+    };
+    run(&ctx, &mut state, &entries, at(DetailLevel::Simple), None, 2);
+    assert_eq!(state.group_open("w0"), Some(false));
+    run(&ctx, &mut state, &entries, at(DetailLevel::Detailed), None, 2);
+    assert_eq!(state.group_open("w0"), Some(true));
+}
+
+#[test]
 fn new_groups_start_as_the_last_group_was_set() {
     let ctx = Context::default();
     let mut state = TranscriptState::default();

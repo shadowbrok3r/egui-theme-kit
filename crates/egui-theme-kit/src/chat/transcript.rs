@@ -218,6 +218,8 @@ pub struct TranscriptState {
     group_open: HashMap<String, bool>,
     /// The open state last tapped on a work group, which new groups start with.
     group_default: Option<bool>,
+    /// Detail level the group states were set under.
+    group_detail: Option<DetailLevel>,
     heights: HashMap<u64, Height>,
     /// Row key hash and how far the viewport top is into that row.
     anchor: Option<(u64, f32)>,
@@ -237,6 +239,7 @@ impl Default for TranscriptState {
             stick_frames: 0,
             group_open: HashMap::new(),
             group_default: None,
+            group_detail: None,
             heights: HashMap::new(),
             anchor: None,
             anchor_mark: None,
@@ -505,6 +508,13 @@ impl<'a> Transcript<'a> {
             outer
         });
 
+        if state.group_detail != Some(self.options.detail) {
+            if state.group_detail.is_some() {
+                state.group_open.clear();
+                state.group_default = None;
+            }
+            state.group_detail = Some(self.options.detail);
+        }
         let width = state_width(ui, self.options.max_width);
         let em = rc.f.body.size;
         let kinds: Vec<EntryKind> = (0..src.len()).map(|i| src.kind(i)).collect();
