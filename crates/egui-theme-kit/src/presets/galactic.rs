@@ -90,7 +90,7 @@ fn galactic_visuals() -> Visuals {
         hyperlink_color: AQUA,
         faint_bg_color: Color32::from_rgb(11, 10, 16),
         extreme_bg_color: Color32::from_rgb(8, 7, 13),
-        code_bg_color: Color32::from_rgb(6, 5, 10),
+        code: egui::style::CodeVisuals { bg_color: Color32::from_rgb(6, 5, 10), ..egui::style::CodeVisuals::dark() },
         warn_fg_color: AQUA_BRIGHT,
         error_fg_color: PINK,
         window_corner_radius: CornerRadius::same(WINDOW_RADIUS),
@@ -123,7 +123,8 @@ fn galactic_visuals() -> Visuals {
         button_frame: true,
         collapsing_header_frame: true,
         indent_has_left_vline: true,
-        striped: true,
+        grid: egui::style::GridStyle { striped: true, ..Default::default() },
+        table: egui::style::TableStyle { striped: true, ..Default::default() },
         slider_trailing_fill: true,
         handle_shape: HandleShape::Circle,
         image_loading_spinners: true,
@@ -141,7 +142,6 @@ pub fn galactic_style() -> Style {
         animation_time: 0.1,
         explanation_tooltips: false,
         url_in_tooltip: true,
-        compact_menu_style: true,
         ..Default::default()
     }
 }

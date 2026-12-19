@@ -56,7 +56,7 @@ pub fn paint_palette(style: &mut Style, palette: &Palette) {
     v.window_fill = palette.base;
     v.faint_bg_color = palette.faint;
     v.extreme_bg_color = palette.sunken;
-    v.code_bg_color = palette.widget;
+    v.code.bg_color = palette.widget;
     v.warn_fg_color = palette.warn;
     v.error_fg_color = palette.error;
     v.hyperlink_color = palette.info_color();

@@ -95,7 +95,7 @@ fn studio_visuals() -> Visuals {
         faint_bg_color: t.raised,
         extreme_bg_color: t.sunken,
         text_edit_bg_color: Some(t.field),
-        code_bg_color: CODE,
+        code: egui::style::CodeVisuals { bg_color: CODE, ..egui::style::CodeVisuals::dark() },
         warn_fg_color: t.warn,
         error_fg_color: t.error,
         window_corner_radius: window_radius,
@@ -121,7 +121,8 @@ fn studio_visuals() -> Visuals {
         },
         collapsing_header_frame: false,
         indent_has_left_vline: false,
-        striped: false,
+        grid: egui::style::GridStyle { striped: false, ..Default::default() },
+        table: egui::style::TableStyle { striped: false, ..Default::default() },
         slider_trailing_fill: true,
         handle_shape: HandleShape::Circle,
         ..Visuals::dark()
@@ -135,7 +136,6 @@ pub fn studio_style() -> Style {
         animation_time: 0.12,
         explanation_tooltips: false,
         url_in_tooltip: true,
-        compact_menu_style: true,
         ..Default::default()
     }
 }

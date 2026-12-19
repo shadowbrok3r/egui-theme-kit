@@ -186,7 +186,7 @@ impl<'a> AttachmentChip<'a> {
 
 /// UV rect cropping `texture` to its centred square; the whole texture when its size is unknown.
 pub(crate) fn cover_uv(ctx: &egui::Context, texture: TextureId) -> egui::Rect {
-    let size = ctx.tex_manager().read().meta(texture).map(|m| m.size);
+    let size = ctx.tex_manager().read().meta(texture).map(|m| m.resolution);
     match size {
         Some([w, h]) if w > 0 && h > 0 => square_uv(w as f32, h as f32),
         _ => egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),

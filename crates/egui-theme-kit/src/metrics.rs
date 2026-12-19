@@ -235,7 +235,8 @@ pub fn apply_metrics(style: &mut Style, m: &Metrics) {
 
     style.interaction.tooltip_delay = 0.35;
     let v = &mut style.visuals;
-    v.striped = false;
+    v.grid.striped = false;
+    v.table.striped = false;
     v.indent_has_left_vline = false;
     v.handle_shape = HandleShape::Circle;
     v.slider_trailing_fill = true;

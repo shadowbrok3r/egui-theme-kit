@@ -5,7 +5,7 @@ use egui::{
     UiBuilder, Visuals, WidgetText,
 };
 use egui_tiles::{
-    Behavior, EditAction, ResizeState, SimplificationOptions, TabState, Tabs, TileId, Tiles, Tree,
+    Behavior, EditAction, SimplificationOptions, TabState, Tabs, TileId, Tiles, Tree,
     UiResponse,
 };
 
@@ -240,11 +240,11 @@ impl<P, H: PaneHost<P>> Behavior<P> for KitBehavior<'_, H> {
         }
     }
 
-    fn resize_stroke(&self, _style: &Style, state: ResizeState) -> Stroke {
+    fn resize_stroke(&self, _ui: &Ui, _resize_id: Id, state: egui::HighlightState) -> Stroke {
         match state {
-            ResizeState::Idle => self.style.divider,
-            ResizeState::Hovering => self.style.divider_hovered,
-            ResizeState::Dragging => self.style.divider_dragged,
+            egui::HighlightState::Idle => self.style.divider,
+            egui::HighlightState::Hovered => self.style.divider_hovered,
+            egui::HighlightState::Active => self.style.divider_dragged,
         }
     }
 

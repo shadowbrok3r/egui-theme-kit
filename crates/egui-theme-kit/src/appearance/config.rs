@@ -169,7 +169,7 @@ impl ThemeConfig {
             v.window_fill = c.window;
             v.extreme_bg_color = c.well;
             v.faint_bg_color = c.widget;
-            v.code_bg_color = c.well;
+            v.code.bg_color = c.well;
             v.override_text_color = Some(c.text);
             v.weak_text_color = Some(c.muted);
             v.hyperlink_color = c.primary;
