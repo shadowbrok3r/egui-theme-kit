@@ -14,7 +14,7 @@ publish = false
 
 [dependencies]
 backdrop-blur-core = { path = "../backdrop-blur-core", version = "0.3.0" }
-# Pinned to the glow egui_glow 0.37 resolves, so there is one glow in the graph.
+# Pinned to the glow egui_glow 0.38 resolves, so there is one glow in the graph.
 glow = "0.17"
 # Uncatchable structured warning for the no-GL-in-Drop teardown contract (DESIGN §11): a backend
 # dropped without an explicit `destroy(&gl)` leaks GL objects, which we can only warn about.

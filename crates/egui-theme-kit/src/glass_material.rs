@@ -197,7 +197,6 @@ pub fn glass_style() -> egui::Style {
         animation_time: 0.1,
         explanation_tooltips: false,
         url_in_tooltip: true,
-        compact_menu_style: true,
         ..Default::default()
     }
 }
@@ -243,7 +242,7 @@ fn glass_visuals() -> Visuals {
         faint_bg_color: pane(VIOLET, 0.05),
         extreme_bg_color: pane(VIOLET, 0.10),
         text_edit_bg_color: Some(pane_over(VIOLET, FIELD_FILL, BG_PANEL)),
-        code_bg_color: pane(BG_CODE, 0.90),
+        code: egui::style::CodeVisuals { bg_color: pane(BG_CODE, 0.90), ..egui::style::CodeVisuals::dark() },
         warn_fg_color: CYAN,
         error_fg_color: ERROR_PINK,
         window_corner_radius: CornerRadius::same(WINDOW_RADIUS),
@@ -276,7 +275,8 @@ fn glass_visuals() -> Visuals {
         button_frame: true,
         collapsing_header_frame: true,
         indent_has_left_vline: true,
-        striped: true,
+        grid: egui::style::GridStyle { striped: true, ..Default::default() },
+        table: egui::style::TableStyle { striped: true, ..Default::default() },
         slider_trailing_fill: true,
         handle_shape: HandleShape::Rect { aspect_ratio: 0.75 },
         image_loading_spinners: true,

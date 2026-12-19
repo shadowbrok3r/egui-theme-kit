@@ -196,12 +196,12 @@ impl Harness {
                     }
                     Some([x0, y0]) => {
                         if let Some(tex) = self.textures.get_mut(&id) {
-                            let w = tex.size[0];
-                            for y in 0..image.size[1] {
-                                let row = y * image.size[0];
+                            let w = tex.width();
+                            for y in 0..image.height() {
+                                let row = y * image.width();
                                 let at = (y0 + y) * w + x0;
-                                tex.pixels[at..at + image.size[0]]
-                                    .copy_from_slice(&image.pixels[row..row + image.size[0]]);
+                                tex.pixels_mut()[at..at + image.width()]
+                                    .copy_from_slice(&image.pixels()[row..row + image.width()]);
                             }
                         }
                     }
@@ -431,10 +431,10 @@ fn fill(
             if let Some(t) = tex {
                 let u: f32 = v.iter().zip(bary).map(|(vv, b)| vv.uv.x * b).sum();
                 let s: f32 = v.iter().zip(bary).map(|(vv, b)| vv.uv.y * b).sum();
-                let (tw, th) = (t.size[0], t.size[1]);
+                let (tw, th) = (t.width(), t.height());
                 let x = ((u * tw as f32) as usize).min(tw - 1);
                 let y = ((s * th as f32) as usize).min(th - 1);
-                let c = t.pixels[y * tw + x].to_array();
+                let c = t.pixels()[y * tw + x].to_array();
                 for (k, out) in src.iter_mut().enumerate() {
                     *out *= f32::from(c[k]) / 255.0;
                 }

@@ -52,7 +52,7 @@ pub fn desktop_style() -> Style {
                     .expect("embedded Mastertech export must be valid JSON");
             let mut base = serde_json::to_value(Style::default()).expect("serialize egui defaults");
             merge(&mut base, export["style"].clone());
-            serde_json::from_value(base).expect("Mastertech style must match egui 0.37")
+            serde_json::from_value(base).expect("Mastertech style must match egui 0.38")
         })
         .clone()
 }
@@ -79,7 +79,6 @@ pub fn touch_style() -> Style {
     style.spacing.icon_width_inner = 10.0;
     style.spacing.scroll.bar_width = 10.0;
     style.spacing.scroll.handle_min_length = 28.0;
-    style.compact_menu_style = false;
     style
 }
 

@@ -811,7 +811,8 @@ mod tests {
         let (on, margin) = multiline_text_offsets(&ctx);
         set_enabled(&ctx, false);
         let (off, _) = multiline_text_offsets(&ctx);
-        assert_eq!(on, [margin; 2], "switch on");
+        // Within half a pixel: egui snaps the galley to the pixel grid.
+        assert!(on.iter().all(|o| (o - margin).abs() <= 0.5), "switch on: {on:?} vs {margin}");
         assert_eq!(on, off, "the switch does not move the text");
     }
 

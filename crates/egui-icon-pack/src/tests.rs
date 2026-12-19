@@ -319,7 +319,7 @@ fn loads_both_layers_through_the_svg_loader() {
         let image = Image::new(source).fit_to_exact_size(Vec2::splat(24.0));
         match image.load_for_size(&ctx, Vec2::splat(100.0)) {
             Ok(egui::load::TexturePoll::Ready { texture }) => {
-                let raster = ctx.tex_manager().read().meta(texture.id).map(|m| m.size);
+                let raster = ctx.tex_manager().read().meta(texture.id).map(|m| m.resolution);
                 assert_eq!(raster, Some([24, 24]));
             }
             Ok(_) => panic!("still loading"),
@@ -604,7 +604,7 @@ mod bundled {
                 let image = Image::new(source).fit_to_exact_size(Vec2::splat(24.0));
                 match image.load_for_size(&ctx, Vec2::splat(100.0)) {
                     Ok(egui::load::TexturePoll::Ready { texture }) => {
-                        let raster = ctx.tex_manager().read().meta(texture.id).map(|m| m.size);
+                        let raster = ctx.tex_manager().read().meta(texture.id).map(|m| m.resolution);
                         assert_eq!(raster, Some([24, 24]), "{}", icon.name());
                     }
                     Ok(_) => panic!("{}: still loading", icon.name()),

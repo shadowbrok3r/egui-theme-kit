@@ -170,7 +170,7 @@ fn neon_visuals(p: &NeonPalette) -> Visuals {
         hyperlink_color: lift(p.tertiary, 0.1),
         faint_bg_color: pane(p.primary, 0.045),
         extreme_bg_color: pane_over(p.primary, 0.09, p.base),
-        code_bg_color: pane_over(p.surface, 0.9, p.base),
+        code: egui::style::CodeVisuals { bg_color: pane_over(p.surface, 0.9, p.base), ..egui::style::CodeVisuals::dark() },
         warn_fg_color: p.tertiary,
         error_fg_color: p.error,
         window_corner_radius: CornerRadius::same(WINDOW_RADIUS),
@@ -203,7 +203,8 @@ fn neon_visuals(p: &NeonPalette) -> Visuals {
         button_frame: true,
         collapsing_header_frame: true,
         indent_has_left_vline: true,
-        striped: true,
+        grid: egui::style::GridStyle { striped: true, ..Default::default() },
+        table: egui::style::TableStyle { striped: true, ..Default::default() },
         slider_trailing_fill: true,
         handle_shape: HandleShape::Circle,
         image_loading_spinners: true,
@@ -221,7 +222,6 @@ pub fn neon_style(p: &NeonPalette) -> Style {
         animation_time: 0.1,
         explanation_tooltips: false,
         url_in_tooltip: true,
-        compact_menu_style: true,
         ..Default::default()
     }
 }
