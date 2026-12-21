@@ -87,6 +87,7 @@ pub struct ComposerState {
     /// Height of the text area, from the last frame.
     pub(super) text_h: f32,
     pub(super) touch: TouchState,
+    pub(super) native: super::native::NativeSync,
 }
 
 impl ComposerState {
