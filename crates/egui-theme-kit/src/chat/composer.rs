@@ -1,6 +1,7 @@
 //! The message composer: `+` menu, growing text box with mention chips and slash commands, attach and send.
 
 mod edit;
+mod native;
 mod plus;
 mod popup;
 mod slash;
@@ -8,6 +9,8 @@ mod state;
 mod touch;
 mod trigger;
 
+#[cfg(test)]
+mod native_tests;
 #[cfg(test)]
 mod tests;
 
@@ -38,6 +41,8 @@ use crate::controls::{IconBox, IconButton, Metrics, elided};
 use popup::Suggestion;
 use touch::Gesture;
 use trigger::Trigger;
+
+pub use native::{NativeEdit, NativeEditor, NativeField, NativeSpan};
 
 /// Narrowest touch target.
 const TOUCH_MIN: f32 = 40.0;
@@ -235,6 +240,7 @@ pub struct Composer<'a> {
     touch: Option<bool>,
     text_actions: bool,
     clipboard: Option<ClipboardRead<'a>>,
+    native: Option<&'a dyn NativeEditor>,
 }
 
 impl<'a> Composer<'a> {
@@ -259,7 +265,15 @@ impl<'a> Composer<'a> {
             touch: None,
             text_actions: true,
             clipboard: None,
+            native: None,
         }
+    }
+
+    /// Edits the text with a platform text field while it has focus, in place of egui's text
+    /// edit and the composer's own touch gestures and text action buttons.
+    pub fn native(mut self, editor: &'a dyn NativeEditor) -> Self {
+        self.native = Some(editor);
+        self
     }
 
     /// The fixed id of the text edit for `id_salt`, independent of where the composer sits.
@@ -416,6 +430,7 @@ impl<'a> Composer<'a> {
             above,
             text_actions,
             clipboard,
+            native,
             ..
         } = self;
         let enter = enter.unwrap_or_else(|| EnterBehavior::for_ui(ui));
@@ -428,6 +443,9 @@ impl<'a> Composer<'a> {
             state.touch.track = true;
         }
         let unresolved = resolve_labels(&ctx, text_id, state, mentions, mention_revision);
+        if let Some(editor) = native {
+            native::sync_in(&ctx, text_id, state, editor);
+        }
 
         if let Some(above) = above {
             ui.scope_builder(UiBuilder::new().scope_id(parts.with("above")), above);
@@ -440,7 +458,7 @@ impl<'a> Composer<'a> {
         if touch::text_hash(state.text()) != state.touch.drawn {
             state.touch.track = true;
         }
-        let step = if touch && editable {
+        let step = if touch && editable && native.is_none() {
             let cursor = cursor_of(&ctx, text_id);
             touch::advance(&ctx, &mut state.touch, focused, forced, cursor)
         } else {
@@ -449,7 +467,7 @@ impl<'a> Composer<'a> {
             touch::Step::default()
         };
         let finger = forced || state.touch.finger;
-        let actions = (touch && editable && text_actions && focused && finger).then(|| {
+        let actions = (touch && editable && text_actions && focused && finger && native.is_none()).then(|| {
             let selected = cursor_of(&ctx, text_id).is_some_and(|(a, b)| a != b);
             Actions {
                 copy: selected,
@@ -522,6 +540,7 @@ impl<'a> Composer<'a> {
                         popup: state.popup.is_some(),
                         step,
                         track: state.touch.track && !state.touch.scrolling(),
+                        native,
                     };
                     let surrender = guard.then(|| {
                         ctx.options_mut(|o| {
@@ -556,6 +575,7 @@ impl<'a> Composer<'a> {
         let surface = frame.inner;
         let rect = surface.response.rect;
         let text = surface.inner;
+        state.native.surface = rect;
 
         if let Some(by_enter) = out.pick.take() {
             update_popup(&ctx, text_id, state, editable, slash, mentions);
@@ -581,7 +601,7 @@ impl<'a> Composer<'a> {
         }
         let has_focus = ctx.memory(|mem| mem.has_focus(text_id));
         let tapped = finger && (text.is_pointer_button_down_on() || text.clicked());
-        if touch && editable && has_focus && !state.touch.was_focused && tapped {
+        if touch && editable && has_focus && !state.touch.was_focused && tapped && native.is_none() {
             let end = state.char_len();
             store_cursor(&ctx, text_id, end, end, None);
             state.touch.track = true;
@@ -630,6 +650,16 @@ impl<'a> Composer<'a> {
         } else if std::mem::take(&mut state.refocus_again) {
             ctx.memory_mut(|mem| mem.request_focus(text_id));
         }
+        if let Some(editor) = native {
+            let f = native::Out {
+                editable,
+                hint: &hint,
+                unresolved: &unresolved,
+                max_h,
+                menu_open: state.plus.is_open(),
+            };
+            native::sync_out(&ctx, ui, text_id, state, editor, f);
+        }
 
         ComposerResponse {
             action: out.action,
@@ -637,7 +667,7 @@ impl<'a> Composer<'a> {
             accepted_suggestion: out.accepted,
             file_hover,
             files_dropped,
-            provides_text_actions: touch && editable && text_actions && has_focus && finger,
+            provides_text_actions: touch && editable && text_actions && has_focus && finger && native.is_none(),
         }
     }
 }
@@ -1091,11 +1121,24 @@ struct TextArea<'s> {
     step: touch::Step,
     /// Scroll the cursor into view.
     track: bool,
+    native: Option<&'s dyn NativeEditor>,
 }
 
 impl TextArea<'_> {
     /// Draws the text in a child of `ui` over `rect`; returns its response and the height it used.
     fn show_in(self, ui: &mut Ui, state: &mut ComposerState, rect: Rect) -> (Response, f32) {
+        if let Some(editor) = self.native {
+            let area = native::Area {
+                id: self.id,
+                rect,
+                hint: self.hint,
+                rows: self.rows,
+                max_h: self.max_h,
+                editable: self.editable,
+                unresolved: self.unresolved,
+            };
+            return native::text_area(ui, state, editor, area);
+        }
         let p = ChatPalette::of(ui);
         let font = TextStyle::Body.resolve(ui.style());
         let row_h = ui.fonts_mut(|f| f.row_height(&font));
