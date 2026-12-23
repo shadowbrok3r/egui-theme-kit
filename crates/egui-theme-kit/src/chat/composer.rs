@@ -229,6 +229,7 @@ pub struct Composer<'a> {
     min_rows: usize,
     max_height: Option<f32>,
     show_attach: bool,
+    show_stop: bool,
     slash: Option<&'a dyn SlashSource>,
     mentions: Option<&'a dyn MentionSource>,
     mention_revision: u64,
@@ -254,6 +255,7 @@ impl<'a> Composer<'a> {
             min_rows: 1,
             max_height: None,
             show_attach: true,
+            show_stop: true,
             slash: None,
             mentions: None,
             mention_revision: 0,
@@ -315,6 +317,12 @@ impl<'a> Composer<'a> {
 
     pub fn show_attach(mut self, show: bool) -> Self {
         self.show_attach = show;
+        self
+    }
+
+    /// Whether a busy composer draws its own Stop; on by default. A host that draws one in [`Self::trailing`] turns it off.
+    pub fn show_stop(mut self, show: bool) -> Self {
+        self.show_stop = show;
         self
     }
 
@@ -420,6 +428,7 @@ impl<'a> Composer<'a> {
             min_rows,
             max_height,
             show_attach,
+            show_stop,
             slash,
             mentions,
             mention_revision,
@@ -519,6 +528,7 @@ impl<'a> Composer<'a> {
                         look: &look,
                         mode: &mode,
                         show_attach,
+                        show_stop,
                         can_send: !state.is_empty() || !attachments.is_empty(),
                         command: is_command(state.text(), slash),
                         leading,
@@ -1394,6 +1404,7 @@ struct Controls<'s, 'a> {
     look: &'s Look,
     mode: &'s ComposerMode<'a>,
     show_attach: bool,
+    show_stop: bool,
     can_send: bool,
     /// The text is a known slash command, which runs whatever the activity.
     command: bool,
@@ -1530,6 +1541,7 @@ impl Controls<'_, '_> {
             look,
             mode,
             show_attach,
+            show_stop,
             can_send,
             command,
             leading,
@@ -1586,7 +1598,7 @@ impl Controls<'_, '_> {
             out.action = Some(ComposerAction::Attach);
         }
         state.touch.fixed_right_w = right.min_rect().width().max(0.0);
-        if mode.activity.is_busy() {
+        if show_stop && mode.activity.is_busy() {
             let stop = IconButton::new(look.icons.stop, look.icon_box)
                 .tip("Stop")
                 .enabled(mode.stop_blocked.is_none())
