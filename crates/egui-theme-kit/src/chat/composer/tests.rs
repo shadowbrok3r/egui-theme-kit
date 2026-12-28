@@ -113,6 +113,7 @@ struct Harness {
     activity: Activity,
     blocked: Option<&'static str>,
     stop_blocked: Option<&'static str>,
+    show_stop: bool,
     raw: Option<RawInput>,
     height: f32,
     /// Clock of the next frame; `None` lets egui advance it.
@@ -131,6 +132,7 @@ impl Harness {
             activity: Activity::Idle,
             blocked: None,
             stop_blocked: None,
+            show_stop: true,
             raw: None,
             height: 600.0,
             time: None,
@@ -168,11 +170,13 @@ impl Harness {
         let clip = self.clipboard.clone();
         let read = move || clip.clone();
         let has_clip = self.clipboard.is_some();
+        let show_stop = self.show_stop;
         let mut out = self.ctx.run_ui(raw, |ui| {
             let mut composer = Composer::new(SALT)
                 .enter(enter)
                 .mentions(&mentions)
                 .slash(&slash)
+                .show_stop(show_stop)
                 .mode(ComposerMode {
                     editable,
                     activity,
@@ -680,6 +684,7 @@ impl Harness {
             activity: Activity::Idle,
             blocked: None,
             stop_blocked: None,
+            show_stop: true,
             raw: None,
             height: 600.0,
             time: Some(0.0),
@@ -1567,4 +1572,22 @@ fn a_cancelled_press_is_not_a_tap() {
     assert_eq!(h.cursor(), Some((len, len)));
     assert!(h.state.touch.last_tap.is_none());
     assert_eq!(h.state.touch.gesture, Gesture::Idle);
+}
+
+#[test]
+fn a_host_that_draws_its_own_stop_hides_the_composers() {
+    let buttons = |show_stop: bool| {
+        let mut h = Harness::new();
+        h.activity = Activity::Busy {
+            enter: SendIntent::Steer,
+            can_steer: true,
+            can_queue: true,
+        };
+        h.show_stop = show_stop;
+        h.frame(Vec::new());
+        h.frame(Vec::new());
+        let side = Composer::control_box(&h.ctx, false).side(&Metrics::get(&h.ctx));
+        squares(&h.ctx, side).len()
+    };
+    assert_eq!(buttons(true), buttons(false) + 1);
 }
