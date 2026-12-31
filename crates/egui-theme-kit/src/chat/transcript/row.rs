@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use egui::{FontFamily, FontId, Id, Response, TextStyle, Ui};
+use egui::{FontFamily, FontId, Id, Rect, Response, TextStyle, Ui};
 
 use super::TranscriptOptions;
 use crate::chat::icons::ChatIcons;
@@ -94,6 +94,16 @@ pub(crate) struct RowCx<'a> {
     pub actions: Vec<ChatAction>,
     /// Screen tops of the pieces drawn in the current row, by piece id.
     pub marks: Vec<(u64, f32)>,
+    /// What is really visible, where a row is drawn in full to find text in it.
+    pub view: Option<Rect>,
+    /// Key of the entry whose place is asked for, and where it was drawn from top to bottom.
+    pub seek: Option<(String, Option<egui::Rangef>)>,
+    /// Header lines that stay in view over what they open, with the index of the first shape of each.
+    pub pins: Vec<(Rect, usize)>,
+    /// Screen height that is to be the top of the view, after a header that stayed in view closed what is above it, and how much that was.
+    pub settle: Option<(f32, f32)>,
+    /// How much of the top of the view such lines take from what is drawn now.
+    pub inset: f32,
 }
 
 impl<'a> RowCx<'a> {
@@ -116,12 +126,95 @@ impl<'a> RowCx<'a> {
             agent_lines: None,
             actions: Vec::new(),
             marks: Vec::new(),
+            view: None,
+            seek: None,
+            pins: Vec::new(),
+            settle: None,
+            inset: 0.0,
         }
     }
 
     /// Whether `response` was clicked by a tap that counts.
     pub fn tapped(&self, response: &Response) -> bool {
         response.clicked() && !self.suppress
+    }
+
+    /// Draws `line` of the entry `key` by the app, which goes by what is visible.
+    pub fn show_line(&self, ui: &mut Ui, lines: &dyn super::AgentLines, key: &str, line: &str) {
+        let clip = ui.clip_rect();
+        if let Some(view) = self.view {
+            ui.set_clip_rect(clip.intersect(view));
+        }
+        let pinned = super::pinned_id();
+        ui.data_mut(|d| d.insert_temp(pinned, self.inset));
+        lines.show(ui, key, line);
+        ui.data_mut(|d| d.remove::<f32>(pinned));
+        ui.set_clip_rect(clip);
+    }
+
+    /// Lets the app draw `lines` of the entry `key` as one; whether it did.
+    pub fn show_run(
+        &self,
+        ui: &mut Ui,
+        app: &dyn super::AgentLines,
+        key: &str,
+        lines: &[&str],
+    ) -> bool {
+        let clip = ui.clip_rect();
+        if let Some(view) = self.view {
+            ui.set_clip_rect(clip.intersect(view));
+        }
+        let pinned = super::pinned_id();
+        ui.data_mut(|d| d.insert_temp(pinned, self.inset));
+        let drawn = app.show_run(ui, key, lines);
+        ui.data_mut(|d| d.remove::<f32>(pinned));
+        ui.set_clip_rect(clip);
+        drawn
+    }
+
+    /// Offers to copy `text` in the menu of `response`.
+    pub fn copy_menu(&mut self, response: &Response, text: impl FnOnce() -> String) {
+        let mut asked = false;
+        response.context_menu(|ui| {
+            if ui.button("Copy").clicked() {
+                asked = true;
+                ui.close();
+            }
+        });
+        if asked {
+            let text = text();
+            response.ctx.copy_text(text.clone());
+            self.actions.push(ChatAction::Copied(text));
+        }
+    }
+
+    /// Where a header line `h` tall stays in view, `below` other such lines, over what it opened
+    /// down to `bottom`; `None` while it is in view itself.
+    pub fn pin(&self, ui: &Ui, header: Rect, bottom: f32, below: f32) -> Option<Rect> {
+        let top = self.view.unwrap_or(ui.clip_rect()).top() + below;
+        let shown = header.top() < top - 0.5 && bottom > top + header.height() / 2.0;
+        shown.then(|| {
+            header.translate(egui::vec2(
+                0.0,
+                top.min(bottom - header.height()) - header.top(),
+            ))
+        })
+    }
+
+    /// Paints what a header line that stays in view lies on.
+    pub fn pin_plate(&mut self, ui: &Ui, rect: Rect) {
+        let first = ui.painter().add(egui::Shape::Noop);
+        self.pins.push((rect, first.0));
+        let plate = rect.expand2(egui::vec2(1.0, 0.0));
+        // Themes with glass have fills that let what is below through.
+        let base = ui.visuals().panel_fill.to_opaque();
+        ui.painter().rect_filled(plate, 0.0, base);
+        ui.painter().rect_filled(plate, 0.0, self.p.popup_fill);
+        ui.painter().hline(
+            plate.x_range(),
+            plate.bottom(),
+            egui::Stroke::new(1.0, self.p.separator),
+        );
     }
 
     /// Places `text` on the clipboard and reports it.

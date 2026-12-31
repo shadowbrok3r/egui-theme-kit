@@ -294,12 +294,24 @@ pub(crate) fn markdown_lines(
     if let [] | [Piece::Text(_)] = pieces.as_slice() {
         return markdown::show(ui, rc, text, ink, id, false);
     }
-    for (n, piece) in pieces.into_iter().enumerate() {
+    let mut drawn = 0;
+    for n in 0..pieces.len() {
+        if n < drawn {
+            continue;
+        }
         rc.marks.push((id.with(n).value(), ui.cursor().top()));
-        match piece {
+        if let Some((run, end)) = run_at(&pieces, n)
+            && ui
+                .push_id(id.with((n, "run")), |ui| rc.show_run(ui, lines, key, &run))
+                .inner
+        {
+            drawn = end;
+            continue;
+        }
+        match pieces[n] {
             Piece::Text(text) => markdown::show(ui, rc, text, ink, id.with(n), false),
             Piece::Line(line) => {
-                ui.push_id(id.with(n), |ui| lines.show(ui, key, line));
+                ui.push_id(id.with(n), |ui| rc.show_line(ui, lines, key, line));
             }
         }
     }
@@ -310,6 +322,32 @@ pub(crate) fn markdown_lines(
 pub(crate) enum Piece<'t> {
     Text(&'t str),
     Line(&'t str),
+}
+
+/// The app's lines that follow each other from piece `n` on, with nothing but blank lines between
+/// them, and the piece after the last; `None` where no such run begins.
+pub(crate) fn run_at<'t>(pieces: &[Piece<'t>], n: usize) -> Option<(Vec<&'t str>, usize)> {
+    let blank = |p: &&Piece<'_>| matches!(p, Piece::Text(t) if t.trim().is_empty());
+    let line = |p: Option<&Piece<'t>>| match p {
+        Some(Piece::Line(line)) => Some(*line),
+        _ => None,
+    };
+    line(pieces.get(n))?;
+    if line(pieces[..n].iter().rev().find(|p| !blank(p))).is_some() {
+        return None;
+    }
+    let (mut lines, mut end) = (Vec::new(), n);
+    for (at, piece) in pieces.iter().enumerate().skip(n) {
+        match line(Some(piece)) {
+            Some(line) => {
+                lines.push(line);
+                end = at + 1;
+            }
+            None if blank(&piece) => {}
+            None => break,
+        }
+    }
+    Some((lines, end))
 }
 
 /// `text` cut around the lines `claims` accepts, skipping lines inside code fences.

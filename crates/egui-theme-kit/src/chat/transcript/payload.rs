@@ -112,9 +112,21 @@ pub(crate) fn mono_lines(
     }
     let last = pieces.len() - 1;
     mono_column(ui, rc, text, id, |ui, rc| {
-        for (n, piece) in pieces.into_iter().enumerate() {
+        let mut drawn = 0;
+        for n in 0..pieces.len() {
+            if n < drawn {
+                continue;
+            }
             rc.marks.push((id.with(n).value(), ui.cursor().top()));
-            match piece {
+            if let Some((run, end)) = super::bubble::run_at(&pieces, n)
+                && ui
+                    .push_id((n, "run"), |ui| rc.show_run(ui, lines, key, &run))
+                    .inner
+            {
+                drawn = end;
+                continue;
+            }
+            match pieces[n] {
                 Piece::Text(run) if n < last => {
                     // Line ending before a claimed line.
                     let run = run.strip_suffix('\n').unwrap_or(run);
@@ -122,7 +134,7 @@ pub(crate) fn mono_lines(
                 }
                 Piece::Text(run) => mono_label(ui, rc, run, ink),
                 Piece::Line(line) => {
-                    ui.push_id(n, |ui| lines.show(ui, key, line));
+                    ui.push_id(n, |ui| rc.show_line(ui, lines, key, line));
                 }
             }
         }

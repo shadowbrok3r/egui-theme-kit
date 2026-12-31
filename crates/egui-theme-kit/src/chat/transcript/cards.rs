@@ -119,6 +119,14 @@ impl CardState<'_> {
         matches!(self, Self::Open | Self::Failed(_))
     }
 
+    /// What became of a card that is done, else nothing.
+    pub(crate) fn outcome(&self) -> &str {
+        match self {
+            Self::Done { outcome, .. } => outcome,
+            _ => "",
+        }
+    }
+
     /// The reason of a locked card.
     fn lock_reason(&self) -> Option<&str> {
         match self {
