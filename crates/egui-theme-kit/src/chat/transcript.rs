@@ -4,6 +4,7 @@ mod board;
 mod bubble;
 mod cards;
 mod entry;
+mod find;
 mod group;
 #[cfg(feature = "chat-json")]
 mod json;
@@ -34,6 +35,7 @@ pub use entry::{
     AgentMessage, AttachmentChip, ChatEntry, Delivery, EntryKind, Notice, Payload, UserMessage,
     WorkItem, WorkKind, WorkStatus,
 };
+pub use find::count_text;
 pub use group::{Run, WorkStats, runs, work_summary};
 #[cfg(feature = "chat-json")]
 pub use json::{
@@ -60,6 +62,11 @@ fn suppress_id() -> Id {
     Id::unique("egui_theme_kit.chat.transcript.tap_suppressed")
 }
 
+/// Context slot holding how much title lines cover of the top of the view.
+fn pinned_id() -> Id {
+    Id::unique("egui_theme_kit.chat.transcript.pinned")
+}
+
 /// Draws app-defined lines, such as media tags, in place of their text.
 ///
 /// Lines are offered from agent messages and, once a work item is opened, from its non-JSON text
@@ -70,6 +77,13 @@ pub trait AgentLines {
 
     /// Draws a claimed `line` of the agent message or work item keyed `key`.
     fn show(&self, ui: &mut Ui, key: &str, line: &str);
+
+    /// Draws all `lines`, which follow each other in the entry keyed `key`, as one, and says so;
+    /// else each is drawn by [`Self::show`], right after this was asked.
+    fn show_run(&self, ui: &mut Ui, key: &str, lines: &[&str]) -> bool {
+        let _ = (ui, key, lines);
+        false
+    }
 }
 
 /// Entries the transcript reads by index, so the app builds only the rows in view.
@@ -229,6 +243,10 @@ pub struct TranscriptState {
     view_h: f32,
     suppress: bool,
     flash: Option<(u64, f64)>,
+    /// Entry to look for text in, and which place in it to bring into view.
+    seek: Option<(String, usize)>,
+    /// Row that holds the place last brought into view, and where in it that begins.
+    at_hit: Option<(u64, egui::Vec2)>,
 }
 
 impl Default for TranscriptState {
@@ -247,6 +265,8 @@ impl Default for TranscriptState {
             view_h: 0.0,
             suppress: false,
             flash: None,
+            seek: None,
+            at_hit: None,
         }
     }
 }
@@ -255,6 +275,14 @@ impl TranscriptState {
     /// Scrolls to `to` on the next frame, opening the work group that holds it.
     pub fn jump(&mut self, to: Jump) {
         self.pending = Some(to);
+    }
+
+    /// Brings the `nth` place into view where the entry `key` shows the text of [`Transcript::find`],
+    /// or its last one, opening what it stands in. [`TranscriptResponse::found`] tells what came of it.
+    pub fn jump_to_text(&mut self, key: &str, nth: usize) {
+        self.pending = Some(Jump::Key(key.to_owned()));
+        self.seek = Some((key.to_owned(), nth));
+        self.at_hit = None;
     }
 
     /// Whether the view follows new entries at the bottom.
@@ -300,6 +328,17 @@ pub struct TranscriptResponse {
     pub actions: Vec<ChatAction>,
     pub nav: MessageNav,
     pub at_bottom: bool,
+    /// Set once after [`TranscriptState::jump_to_text`].
+    pub found: Option<Found>,
+}
+
+/// What a search in an entry came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// The place brought into view.
+    pub nth: usize,
+    /// How many places the entry shows; none where the text is in a part that is folded or cut off.
+    pub count: usize,
 }
 
 /// A virtualised, scrolling chat transcript.
@@ -311,6 +350,7 @@ pub struct Transcript<'a> {
     time_format: Option<&'a dyn TimeFormat>,
     older: Option<LoadState>,
     agent_lines: Option<&'a dyn AgentLines>,
+    find: Option<&'a str>,
 }
 
 fn key_hash(key: &str) -> u64 {
@@ -416,7 +456,14 @@ impl<'a> Transcript<'a> {
             time_format: None,
             older: None,
             agent_lines: None,
+            find: None,
         }
+    }
+
+    /// Marks `text` wherever it is shown, whatever its case.
+    pub fn find(mut self, text: Option<&'a str>) -> Self {
+        self.find = text.filter(|t| !t.is_empty());
+        self
     }
 
     /// Lets the app draw lines it claims, such as media tags, in agent messages and opened work items.
@@ -461,6 +508,13 @@ impl<'a> Transcript<'a> {
     pub fn tap_suppressed(ctx: &egui::Context) -> bool {
         ctx.data(|d| d.get_temp::<bool>(suppress_id()))
             .unwrap_or(false)
+    }
+
+    /// How much of the top of the view is covered by the titles of the sections that the line being drawn is in.
+    ///
+    /// Valid in [`AgentLines::show`] and [`AgentLines::show_run`]; 0 elsewhere. A line that scrolls itself into view leaves that much above it.
+    pub fn pinned_height(ctx: &egui::Context) -> f32 {
+        ctx.data(|d| d.get_temp::<f32>(pinned_id())).unwrap_or(0.0)
     }
 
     /// Draws the entries of `src`; `custom` draws [`ChatEntry::Custom`] rows by key.
@@ -589,6 +643,15 @@ impl<'a> Transcript<'a> {
         if state.stick_frames > 0 {
             state.following = true;
         }
+        let seek = state.seek.take();
+        if let Some((key, _)) = &seek {
+            ui.data_mut(|d| d.insert_temp(super::types::item_id(rc.id, key, "call_open"), true));
+            rc.seek = Some((key.clone(), None));
+        }
+        let seek_row = seek
+            .as_ref()
+            .and_then(|(key, _)| find_row(&rows, key_hash(key)));
+        let first_shape = ui.painter().add(Shape::Noop);
 
         let view_h = state.view_h;
         let content_h = total(&rows, &row_tops);
@@ -619,6 +682,8 @@ impl<'a> Transcript<'a> {
         let mut measured: Vec<(usize, f32)> = Vec::new();
         let mut drawn_marks: Vec<(usize, Vec<(u64, f32)>)> = Vec::new();
         let mut card_actions: Vec<ChatAction> = Vec::new();
+        let mut drawn_tops: Vec<(usize, egui::Pos2)> = Vec::new();
+        let mut settle: Option<(u64, f32, f32)> = None;
         let flash = state.flash.filter(|(_, t)| now - t < FLASH_SECS);
         let older = self.older;
         let output = area.show_viewport(ui, |ui, viewport| {
@@ -690,8 +755,16 @@ impl<'a> Transcript<'a> {
                                 .max_rect(row_rect(origin + row_tops[r]))
                                 .layout(Layout::top_down(Align::Min)),
                         );
-                        pass.contents(&mut child, &rows, r);
-                        drawn_marks.push((r, pass.take_marks(origin + row_tops[r])));
+                        let top = origin + row_tops[r];
+                        pass.contents(&mut child, &rows, r, seek_row == Some(r));
+                        drawn_marks.push((r, pass.take_marks(top)));
+                        drawn_tops.push((r, egui::pos2(column.min, top)));
+                        settle = pass
+                            .rc
+                            .settle
+                            .take()
+                            .map(|(y, closed)| (row.hash, y - top, closed))
+                            .or(settle);
                         let drawn = child.min_rect();
                         pass.flash_row(ui, slot, row.hash, drawn);
                         if (drawn.height() - row.h).abs() > 0.5 {
@@ -713,8 +786,15 @@ impl<'a> Transcript<'a> {
                                 .max_rect(row_rect(top))
                                 .layout(Layout::top_down(Align::Min)),
                         );
-                        pass.contents(&mut child, &rows, r);
+                        pass.contents(&mut child, &rows, r, seek_row == Some(r));
                         drawn_marks.push((r, pass.take_marks(top)));
+                        drawn_tops.push((r, egui::pos2(column.min, top)));
+                        settle = pass
+                            .rc
+                            .settle
+                            .take()
+                            .map(|(y, closed)| (row.hash, y - top, closed))
+                            .or(settle);
                         let h = child.min_rect().height();
                         ui.add_space(h);
                         let drawn = Rect::from_x_y_ranges(column, top..=top + h);
@@ -795,6 +875,120 @@ impl<'a> Transcript<'a> {
                 .copied()
         });
 
+        let mut found = None;
+        // Nothing is painted any more in a pass that is to be discarded, so the next one looks.
+        let blind = ui.ctx().will_discard();
+        if blind {
+            state.seek.clone_from(&seek);
+        }
+        if let Some(text) = self.find.filter(|_| !blind) {
+            let hits = ui.ctx().graphics(|g| {
+                g.get(ui.layer_id())
+                    .map(|list| find::hits(list.all_entries().skip(first_shape.0), text))
+                    .unwrap_or_default()
+            });
+            if let (Some((key, nth)), Some(row)) = (&seek, seek_row)
+                && let Some((_, from)) = drawn_tops.iter().find(|(r, _)| *r == row)
+            {
+                // Within a group, whose line stays in view over it.
+                let (span, above) = match rc.seek.take() {
+                    Some((_, Some(span))) => (span, rc.m.row_h),
+                    _ => (egui::Rangef::new(from.y, from.y + rows[row].h), 0.0),
+                };
+                // A title that stays in view is there a second time.
+                let twice = |h: &find::Hit| {
+                    rc.pins.iter().any(|(pin, first)| {
+                        h.shape + first_shape.0 >= *first && pin.contains(h.top())
+                    })
+                };
+                let mut inside: Vec<&find::Hit> = hits
+                    .iter()
+                    .filter(|h| span.contains(h.top().y) && !twice(h))
+                    .collect();
+                inside.sort_by(|a, b| {
+                    (a.top().y, a.top().x)
+                        .partial_cmp(&(b.top().y, b.top().x))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                let nth = (*nth).min(inside.len().saturating_sub(1));
+                let place = inside.get(nth).map(|h| h.top() - *from);
+                state.at_hit = place.map(|p| (rows[row].hash, p));
+                // A third down, so that what leads to it is in view, too.
+                let y = place.map_or(span.min - from.y - above - rc.m.gap.y, |p| {
+                    p.y - view_h / 3.0
+                });
+                settle = Some((rows[row].hash, y, 0.0));
+                found = Some(Found {
+                    nth,
+                    count: inside.len(),
+                });
+                if state.flash.is_some_and(|(hash, _)| hash == key_hash(key)) && place.is_some() {
+                    state.flash = None;
+                }
+            }
+            let current = state.at_hit.and_then(|(hash, p)| {
+                let row = find_row(&rows, hash)?;
+                drawn_tops
+                    .iter()
+                    .find(|(r, _)| *r == row)
+                    .map(|(_, top)| *top + p)
+            });
+            let view = output.inner_rect;
+            if seek.is_some() {
+                // What was painted out of view to be searched does not get to the screen.
+                ui.ctx().graphics_mut(|g| {
+                    let list = g.entry(ui.layer_id());
+                    for n in first_shape.0..list.next_idx().0 {
+                        list.mutate_shape(egui::layers::ShapeIdx(n), |s| {
+                            s.clip_rect = s
+                                .clip_rect
+                                .intersect(ui.clip_rect().intersect(view.expand(3.0)));
+                        });
+                    }
+                });
+            }
+            for hit in &hits {
+                let covered = |rect: &Rect| {
+                    rc.pins.iter().any(|(pin, first)| {
+                        hit.shape + first_shape.0 < *first && pin.intersects(rect.shrink(1.0))
+                    })
+                };
+                let here = current.is_some_and(|at| at.distance(hit.top()) < 2.0);
+                let painter = ui.painter().with_clip_rect(hit.clip.intersect(view));
+                for rect in hit
+                    .rects
+                    .iter()
+                    .filter(|r| r.intersects(view) && !covered(r))
+                {
+                    let ink = if here { rc.p.warn } else { rc.p.accent };
+                    painter.rect_filled(
+                        rect.expand(1.0),
+                        2.0,
+                        ink.gamma_multiply(if here { 0.45 } else { 0.25 }),
+                    );
+                    if here {
+                        painter.rect_stroke(
+                            rect.expand(1.0),
+                            2.0,
+                            egui::Stroke::new(1.0, ink),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                }
+            }
+        }
+        if let Some((hash, y, closed)) = settle {
+            state.following = false;
+            // Not past an end, where the next frame would come back from.
+            let last = (max_offset - closed).max(0.0);
+            state.anchor = find_row(&rows, hash)
+                .and_then(|i| row_at(&rows, &row_tops, (row_tops[i] + y).clamp(0.0, last)));
+            state.anchor_mark = None;
+            ui.ctx()
+                .request_discard("chat transcript moves to another place");
+            ui.ctx().request_repaint();
+        }
+
         let users: Vec<usize> = rows
             .iter()
             .enumerate()
@@ -826,6 +1020,7 @@ impl<'a> Transcript<'a> {
             actions,
             nav: MessageNav::new(current_user, users.len()),
             at_bottom,
+            found,
         }
     }
 }
@@ -917,9 +1112,16 @@ struct RowPass<'p, 'a, S: ?Sized, F> {
 
 impl<S: TranscriptSource + ?Sized, F: FnMut(&mut Ui, &str)> RowPass<'_, '_, S, F> {
     /// Draws the gap and contents of row `r` into its own `ui`.
-    fn contents(&mut self, ui: &mut Ui, rows: &[Row], r: usize) {
+    ///
+    /// With `whole`, also what is out of view is painted, for text to be found there.
+    fn contents(&mut self, ui: &mut Ui, rows: &[Row], r: usize, whole: bool) {
         self.rc.marks.clear();
         let row = &rows[r];
+        let clip = ui.clip_rect();
+        self.rc.view = Some(clip);
+        if whole {
+            ui.set_clip_rect(Rect::from_x_y_ranges(clip.x_range(), -1e6..=1e6));
+        }
         let prev = r.checked_sub(1).map(|p| rows[p].kind);
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(row_gap(row.kind, prev, self.rc));

@@ -337,7 +337,14 @@ fn changing_the_detail_level_resets_every_group() {
     };
     run(&ctx, &mut state, &entries, at(DetailLevel::Simple), None, 2);
     assert_eq!(state.group_open("w0"), Some(false));
-    run(&ctx, &mut state, &entries, at(DetailLevel::Detailed), None, 2);
+    run(
+        &ctx,
+        &mut state,
+        &entries,
+        at(DetailLevel::Detailed),
+        None,
+        2,
+    );
     assert_eq!(state.group_open("w0"), Some(true));
 }
 
@@ -1741,4 +1748,364 @@ fn a_row_scrolling_its_own_content_into_view_lands_there_and_stays() {
         top.is_some_and(|y| (0.0..40.0).contains(&y)),
         "the revealed block is at {top:?}, not the top of the view"
     );
+}
+
+/// One pass of `events` over `entries`, looking for `find`; what it answered and painted.
+fn with_events(
+    ctx: &Context,
+    state: &mut TranscriptState,
+    entries: &[ChatEntry<'_>],
+    find: Option<&str>,
+    events: Vec<egui::Event>,
+) -> (TranscriptResponse, Vec<egui::epaint::ClippedShape>) {
+    let (mut last, mut found, mut actions) = (TranscriptResponse::default(), None, Vec::new());
+    let raw = RawInput { events, ..input() };
+    let mut out = ctx.run_ui(raw, |ui| {
+        last = Transcript::new("chat")
+            .find(find)
+            .show(ui, state, entries, |ui, key| {
+                ui.label(key);
+            });
+        found = last.found.or(found);
+        actions.append(&mut last.actions);
+    });
+    out.textures_delta.clear();
+    last.found = found;
+    last.actions = actions;
+    (last, out.shapes)
+}
+
+fn click(at: Pos2, button: egui::PointerButton) -> [Vec<egui::Event>; 3] {
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button,
+        pressed,
+        modifiers: Default::default(),
+    };
+    [
+        vec![egui::Event::PointerMoved(at)],
+        vec![press(true)],
+        vec![press(false)],
+    ]
+}
+
+/// A thought of `lines` lines among other rows, open.
+fn with_a_long_thought(lines: usize) -> Vec<ChatEntry<'static>> {
+    let mut entries = long_history(30);
+    let body = (0..lines)
+        .map(|n| format!("thought {n}\n\n"))
+        .collect::<String>();
+    entries.push(ChatEntry::Work(WorkItem {
+        key: Cow::Borrowed("long"),
+        kind: WorkKind::Reasoning,
+        name: Cow::Borrowed(""),
+        summary: Cow::Borrowed("A summary"),
+        status: WorkStatus::Ok,
+        started: None,
+        duration_ms: None,
+        arguments: None,
+        result: None,
+        body: Some(Cow::Owned(body)),
+        files: CowList::default(),
+    }));
+    entries.extend(long_history(30).into_iter().map(|e| match e {
+        ChatEntry::Agent(mut m) => {
+            m.key = Cow::Owned(format!("b{}", m.key));
+            ChatEntry::Agent(m)
+        }
+        ChatEntry::User(mut m) => {
+            m.key = Cow::Owned(format!("b{}", m.key));
+            ChatEntry::User(m)
+        }
+        e => e,
+    }));
+    entries
+}
+
+fn tops(shapes: &[egui::epaint::ClippedShape], starts: &str) -> Vec<Pos2> {
+    let visible = |c: &&egui::epaint::ClippedShape| c.clip_rect.is_positive();
+    shapes
+        .iter()
+        .filter(visible)
+        .filter_map(|c| match &c.shape {
+            Shape::Text(t)
+                if t.galley.text().starts_with(starts) && t.pos.y > -20.0 && t.pos.y < 600.0 =>
+            {
+                Some(t.pos)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn text_is_brought_into_view_where_it_stands_also_in_a_closed_call() {
+    let ctx = Context::default();
+    let mut state = TranscriptState::default();
+    let entries = with_a_long_thought(300);
+    for _ in 0..3 {
+        with_events(&ctx, &mut state, &entries, None, vec![]);
+    }
+    assert!(
+        tops(
+            &with_events(&ctx, &mut state, &entries, None, vec![]).1,
+            "thought 250"
+        )
+        .is_empty()
+    );
+    state.jump_to_text("long", 0);
+    let (out, _) = with_events(&ctx, &mut state, &entries, Some("THOUGHT 250"), vec![]);
+    assert_eq!(out.found, Some(Found { nth: 0, count: 1 }));
+    for _ in 0..3 {
+        let (out, shapes) = with_events(&ctx, &mut state, &entries, Some("THOUGHT 250"), vec![]);
+        let at = tops(&shapes, "thought 250");
+        assert!(at.len() == 1 && (150.0..300.0).contains(&at[0].y), "{at:?}");
+        assert_eq!(out.found, None);
+    }
+    // Several in one entry, and one more than there are.
+    state.jump_to_text("long", 1);
+    let (out, _) = with_events(&ctx, &mut state, &entries, Some("thought 29"), vec![]);
+    assert_eq!(out.found, Some(Found { nth: 1, count: 11 }));
+    state.jump_to_text("long", 99);
+    let (out, _) = with_events(&ctx, &mut state, &entries, Some("thought 29"), vec![]);
+    assert_eq!(out.found, Some(Found { nth: 10, count: 11 }));
+    state.jump_to_text("long", 0);
+    let (out, _) = with_events(&ctx, &mut state, &entries, Some("nowhere"), vec![]);
+    assert_eq!(out.found, Some(Found { nth: 0, count: 0 }));
+}
+
+#[test]
+fn the_title_of_a_long_section_stays_in_view_and_closes_it() {
+    let ctx = Context::default();
+    let mut state = TranscriptState::default();
+    let entries = with_a_long_thought(300);
+    for _ in 0..3 {
+        with_events(&ctx, &mut state, &entries, None, vec![]);
+    }
+    state.jump_to_text("long", 0);
+    for _ in 0..4 {
+        with_events(&ctx, &mut state, &entries, Some("thought 150"), vec![]);
+    }
+    let (_, shapes) = with_events(&ctx, &mut state, &entries, None, vec![]);
+    let title = tops(&shapes, "Thought  A summary");
+    assert!(
+        title.len() == 1 && (0.0..80.0).contains(&title[0].y),
+        "{title:?}"
+    );
+    for events in click(title[0] + vec2(5.0, 5.0), egui::PointerButton::Primary) {
+        with_events(&ctx, &mut state, &entries, None, events);
+    }
+    for _ in 0..3 {
+        with_events(&ctx, &mut state, &entries, None, vec![]);
+    }
+    let (_, shapes) = with_events(&ctx, &mut state, &entries, None, vec![]);
+    assert!(tops(&shapes, "thought 1").is_empty(), "it is closed");
+    let after = tops(&shapes, "Thought  A summary");
+    assert!(
+        after.len() == 1 && (after[0].y - title[0].y).abs() < 12.0,
+        "{title:?}, then {after:?}"
+    );
+    assert!(
+        !tops(&shapes, "question 0").is_empty(),
+        "what follows is in view"
+    );
+}
+
+#[test]
+fn a_right_click_on_a_section_copies_it_and_leaves_it_closed() {
+    let ctx = Context::default();
+    let mut state = TranscriptState::default();
+    let entries = [
+        user("u", "hello".into()),
+        work("w", WorkKind::Command, WorkStatus::Ok),
+    ];
+    state.set_group_open("w", Some(true));
+    for _ in 0..3 {
+        with_events(&ctx, &mut state, &entries, None, vec![]);
+    }
+    let (_, shapes) = with_events(&ctx, &mut state, &entries, None, vec![]);
+    let line = tops(&shapes, "query  ls -la")[0] + vec2(5.0, 5.0);
+    for events in click(line, egui::PointerButton::Secondary) {
+        with_events(&ctx, &mut state, &entries, None, events);
+    }
+    with_events(&ctx, &mut state, &entries, None, vec![]);
+    let (_, shapes) = with_events(&ctx, &mut state, &entries, None, vec![]);
+    assert!(tops(&shapes, "Output").is_empty(), "it stays closed");
+    let copy = tops(&shapes, "Copy")[0] + vec2(5.0, 5.0);
+    let mut copied = Vec::new();
+    for events in click(copy, egui::PointerButton::Primary) {
+        copied.extend(
+            with_events(&ctx, &mut state, &entries, None, events)
+                .0
+                .actions,
+        );
+    }
+    let text = match copied.as_slice() {
+        [ChatAction::Copied(text)] => text.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        text.starts_with("$ ls -la /tmp\n")
+            && text.contains("plain output")
+            && text.ends_with("+added\n-removed"),
+        "{text}"
+    );
+}
+
+#[test]
+fn text_is_counted_whatever_its_case() {
+    assert_eq!(count_text("Straße, STRASSE, Ärger ärger", "ärger"), 2);
+    assert_eq!(count_text("aaaa", "aa"), 2);
+    assert_eq!((count_text("abc", ""), count_text("", "a")), (0, 0));
+}
+
+#[test]
+fn app_lines_that_follow_each_other_are_one_run() {
+    let pieces = super::bubble::split_claimed("a\n[x]\n\n[y]\nb\n[z]\n", |l| l.starts_with('['));
+    let runs: Vec<_> = (0..pieces.len())
+        .filter_map(|n| super::bubble::run_at(&pieces, n))
+        .collect();
+    assert_eq!(runs, [(vec!["[x]", "[y]"], 4), (vec!["[z]"], 6)]);
+}
+
+#[test]
+fn a_copied_call_says_nothing_twice() {
+    let call =
+        |summary: &'static str, arguments: Option<&'static str>, result: &'static str| WorkItem {
+            key: Cow::Borrowed("t"),
+            kind: WorkKind::Tool,
+            name: Cow::Borrowed("web_search"),
+            summary: Cow::Borrowed(summary),
+            status: WorkStatus::Ok,
+            started: None,
+            duration_ms: None,
+            arguments: arguments.map(|a| Payload::Text(Cow::Borrowed(a))),
+            result: Some(Payload::Text(Cow::Borrowed(result))),
+            body: None,
+            files: CowList::default(),
+        };
+    assert_eq!(
+        call("{q}", Some("{q}"), "ten").plain_text(),
+        "web_search\n{q}\nten"
+    );
+    assert_eq!(
+        call("first", None, "first\nsecond").plain_text(),
+        "web_search\nfirst\nsecond"
+    );
+    assert_eq!(
+        call("cats", None, "ten").plain_text(),
+        "web_search cats\nten"
+    );
+    let painted = call("{q}", Some("{q}"), "ten").painted_text();
+    assert_eq!(count_text(&painted, "{q}"), 2);
+}
+
+/// Lines of the app, of which the fourth scrolls itself to below the titles over it.
+struct Shown;
+
+impl AgentLines for Shown {
+    fn claims(&self, line: &str) -> bool {
+        line.starts_with("[pic")
+    }
+
+    fn show(&self, ui: &mut Ui, _key: &str, line: &str) {
+        let (rect, _) = ui.allocate_exact_size(vec2(200.0, 300.0), egui::Sense::hover());
+        let font = egui::FontId::proportional(12.0);
+        ui.painter().text(
+            rect.min,
+            egui::Align2::LEFT_TOP,
+            line,
+            font,
+            egui::Color32::WHITE,
+        );
+        if line == "[pic 3]" {
+            let above = Transcript::pinned_height(ui.ctx());
+            let rect = rect.with_min_y(rect.top() - above);
+            let still = egui::style::ScrollAnimation::none();
+            ui.scroll_to_rect_animation(rect, Some(Align::TOP), still);
+        }
+    }
+}
+
+#[test]
+fn a_line_of_the_app_knows_what_the_titles_over_it_cover() {
+    let ctx = Context::default();
+    let mut state = TranscriptState::default();
+    let mut entries = with_a_long_thought(3);
+    for entry in &mut entries {
+        if let ChatEntry::Work(w) = entry {
+            let lines: String = (0..6).map(|n| format!("[pic {n}]\n\n")).collect();
+            w.body = Some(Cow::Owned(lines));
+        }
+    }
+    with_events(&ctx, &mut state, &entries, None, vec![]);
+    state.jump_to_text("long", 0);
+    for _ in 0..3 {
+        with_events(&ctx, &mut state, &entries, Some("pic 1"), vec![]);
+    }
+    let mut shapes = Vec::new();
+    for _ in 0..4 {
+        shapes = frame_with_lines(&ctx, &mut state, &entries, &Shown, input());
+    }
+    let title = tops(&shapes, "Thought  A summary")[0].y;
+    let pic = tops(&shapes, "[pic 3]")[0].y;
+    assert!(
+        (title + 10.0..title + 40.0).contains(&pic),
+        "the title is at {title}, the line at {pic}"
+    );
+    assert_eq!(Transcript::pinned_height(&ctx), 0.0);
+}
+
+#[test]
+fn going_to_a_text_at_either_end_lands_there_at_once() {
+    let ctx = Context::default();
+    let mut state = TranscriptState::default();
+    let mut entries = long_history(40);
+    entries.insert(0, agent("first".into(), "a quokka"));
+    entries.push(agent("last".into(), "another quokka"));
+    for _ in 0..3 {
+        with_events(&ctx, &mut state, &entries, None, vec![]);
+    }
+    for (key, text) in [("first", "a quokka"), ("last", "another quokka")] {
+        state.jump_to_text(key, 0);
+        let mut at = Vec::new();
+        for _ in 0..3 {
+            let (_, shapes) = with_events(&ctx, &mut state, &entries, Some("quokka"), vec![]);
+            at.push(tops(&shapes, text)[0].y);
+        }
+        assert!((at[0] - at[2]).abs() < 60.0, "{key}: {at:?}");
+    }
+}
+
+#[test]
+fn a_call_that_cuts_the_text_off_is_not_hidden_by_the_title_of_its_group() {
+    let ctx = Context::default();
+    let mut state = TranscriptState::default();
+    let mut entries = long_history(30);
+    for n in 0..4 {
+        entries.push(ChatEntry::Work(WorkItem {
+            key: Cow::Owned(format!("call{n}")),
+            kind: WorkKind::Tool,
+            name: Cow::Owned(format!("call{n} {} end{n}", "long ".repeat(80))),
+            summary: Cow::Borrowed(""),
+            status: WorkStatus::Ok,
+            started: None,
+            duration_ms: None,
+            arguments: None,
+            result: None,
+            body: None,
+            files: CowList::default(),
+        }));
+    }
+    entries.extend((0..30).map(|n| agent(format!("after{n}"), format!("after {n}"))));
+    with_events(&ctx, &mut state, &entries, None, vec![]);
+    state.jump_to_text("call3", 0);
+    let (out, _) = with_events(&ctx, &mut state, &entries, Some("end3"), vec![]);
+    assert_eq!(out.found, Some(Found { nth: 0, count: 0 }));
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        shapes = with_events(&ctx, &mut state, &entries, Some("end3"), vec![]).1;
+    }
+    let at = tops(&shapes, "call3")[0].y;
+    assert!((24.0..60.0).contains(&at), "{at}");
 }

@@ -1,6 +1,8 @@
 //! A folded run of work items: one summary line that opens to a line per call.
 
-use egui::{Align, Layout, Rect, Sense, Stroke, TextFormat, Ui, Vec2, pos2, text::LayoutJob, vec2};
+use egui::{
+    Align, Layout, Rect, Response, Sense, Stroke, TextFormat, Ui, Vec2, pos2, text::LayoutJob, vec2,
+};
 
 use super::bubble::markdown_lines;
 use super::entry::{WorkItem, WorkKind, WorkStatus};
@@ -25,11 +27,18 @@ pub(crate) fn group(
     let lines = rc.options.show_thinking || items.iter().any(|i| i.kind != WorkKind::Reasoning);
     let open = lines && chosen;
     let mut choice = None;
-    if header(ui, rc, key, &stats, open, lines) {
+    let (rect, _) = ui.allocate_exact_size(vec2(wrap_width(ui), rc.m.row_h), Sense::hover());
+    let thinking = rc.options.show_thinking;
+    let response = header(ui, rc, key, &stats, open, lines, rect, "group");
+    if lines {
+        rc.copy_menu(&response, || group_text(items, thinking));
+    }
+    if lines && rc.tapped(&response) {
         choice = Some(!open);
     }
     if open {
-        ui.horizontal_top(|ui| {
+        rc.inset = rect.height();
+        let opened = ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let indent = rc.m.icon_sm + rc.m.gap.x / 2.0;
             let (gutter, _) = ui.allocate_exact_size(vec2(indent, 0.0), Sense::hover());
@@ -46,11 +55,35 @@ pub(crate) fn group(
             ui.painter()
                 .vline(gutter.center().x, y, Stroke::new(1.0, rc.p.separator));
         });
+        rc.inset = 0.0;
+        let bottom = opened.response.rect.bottom();
+        if let Some(pin) = rc.pin(ui, rect, bottom, 0.0) {
+            rc.pin_plate(ui, pin);
+            let response = header(ui, rc, key, &stats, open, lines, pin, "group_pin");
+            rc.copy_menu(&response, || group_text(items, thinking));
+            if rc.tapped(&response) {
+                choice = Some(false);
+                rc.settle = Some((rect.top(), bottom - rect.bottom()));
+            }
+        }
     }
     choice
 }
 
-/// The group summary line; returns whether it was tapped.
+/// What a group's lines hold, one after the other.
+fn group_text(items: &[WorkItem<'_>], thinking: bool) -> String {
+    let shown = items
+        .iter()
+        .filter(|i| thinking || i.kind != WorkKind::Reasoning);
+    shown
+        .map(WorkItem::plain_text)
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// The group summary line, drawn over `rect`.
+#[expect(clippy::too_many_arguments)]
 fn header(
     ui: &mut Ui,
     rc: &RowCx<'_>,
@@ -58,15 +91,15 @@ fn header(
     stats: &WorkStats,
     open: bool,
     toggles: bool,
-) -> bool {
-    let h = rc.m.row_h;
-    let (rect, _) = ui.allocate_exact_size(vec2(wrap_width(ui), h), Sense::hover());
+    rect: Rect,
+    part: &str,
+) -> Response {
     let sense = if toggles {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let response = ui.interact(rect, item_id(rc.id, key, "group"), sense);
+    let response = ui.interact(rect, item_id(rc.id, key, part), sense);
     if toggles && response.hovered() {
         ui.painter().rect_filled(rect, rc.p.radius_chip, rc.t.hover);
     }
@@ -117,7 +150,7 @@ fn header(
     let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
     let y = (rect.center().y - galley.size().y / 2.0).round();
     ui.painter().galley(pos2(x, y), galley, rc.p.text_dim);
-    toggles && rc.tapped(&response)
+    response
 }
 
 /// Icon of a work kind.
@@ -144,15 +177,57 @@ fn call(ui: &mut Ui, rc: &mut RowCx<'_>, item: &WorkItem<'_>) {
     let open_id = item_id(rc.id, &item.key, "call_open");
     let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
     let expandable = has_detail(item);
-    let h = rc.m.row_h;
-    let sense = if expandable {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, _) = ui.allocate_exact_size(vec2(wrap_width(ui), h), Sense::hover());
-    let response = ui.interact(rect, item_id(rc.id, &item.key, "call"), sense);
-    if expandable && response.hovered() {
+    let (rect, _) = ui.allocate_exact_size(vec2(wrap_width(ui), rc.m.row_h), Sense::hover());
+    let response = call_line(ui, rc, item, rect, "call");
+    rc.copy_menu(&response, || item.plain_text());
+    if expandable && rc.tapped(&response) {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(open_id, open));
+    }
+    let mut bottom = rect.bottom();
+    if open && expandable {
+        let indent = rc.m.icon_sm + rc.m.gap.x;
+        let above = rc.inset;
+        rc.inset += rect.height();
+        let opened = ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(indent);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = rc.m.gap.y / 2.0;
+                detail(ui, rc, item);
+                ui.add_space(rc.m.gap.y / 2.0);
+            });
+        });
+        rc.inset = above;
+        bottom = opened.response.rect.bottom();
+        // The line of the group stays in view above it.
+        if let Some(pin) = rc.pin(ui, rect, bottom, rect.height()) {
+            rc.pin_plate(ui, pin);
+            let response = call_line(ui, rc, item, pin, "call_pin");
+            rc.copy_menu(&response, || item.plain_text());
+            if rc.tapped(&response) {
+                ui.data_mut(|d| d.insert_temp(open_id, false));
+                rc.settle = Some((rect.top() - rect.height(), bottom - rect.bottom()));
+            }
+        }
+    }
+    if let Some((key, at)) = &mut rc.seek
+        && *key == *item.key
+    {
+        *at = Some(egui::Rangef::new(rect.top(), bottom));
+    }
+}
+
+/// The line of a call, drawn over `rect`.
+fn call_line(
+    ui: &mut Ui,
+    rc: &mut RowCx<'_>,
+    item: &WorkItem<'_>,
+    rect: Rect,
+    part: &str,
+) -> Response {
+    let response = ui.interact(rect, item_id(rc.id, &item.key, part), Sense::click());
+    if has_detail(item) && response.hovered() {
         ui.painter().rect_filled(rect, rc.p.radius_chip, rc.t.hover);
     }
     let size = rc.m.icon_sm;
@@ -239,22 +314,7 @@ fn call(ui: &mut Ui, rc: &mut RowCx<'_>, item: &WorkItem<'_>) {
     let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
     let pos = pos2(x, (rect.center().y - galley.size().y / 2.0).round());
     ui.painter().galley(pos, galley, rc.p.text_dim);
-    if expandable && rc.tapped(&response) {
-        open = !open;
-        ui.data_mut(|d| d.insert_temp(open_id, open));
-    }
-    if open && expandable {
-        let indent = size + gap * 2.0;
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(indent);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = rc.m.gap.y / 2.0;
-                detail(ui, rc, item);
-                ui.add_space(rc.m.gap.y / 2.0);
-            });
-        });
-    }
+    response
 }
 
 /// The opened body of a call.

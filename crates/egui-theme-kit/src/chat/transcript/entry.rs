@@ -42,6 +42,52 @@ impl ChatEntry<'_> {
         }
     }
 
+    /// The words of the entry, to find text in; empty for one that the app draws.
+    pub fn plain_text(&self) -> String {
+        let lines = |parts: Vec<&str>| {
+            parts
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        match self {
+            Self::User(m) => crate::chat::mention::segments(&m.text)
+                .map(|s| match s {
+                    crate::chat::mention::WireSegment::Text(text) => text.to_owned(),
+                    crate::chat::mention::WireSegment::Mention(m) => m.label,
+                })
+                .collect(),
+            Self::Agent(m) => m.text.to_string(),
+            Self::Notice(n) => n.text.to_string(),
+            Self::Divider { caption, .. } => caption.to_string(),
+            Self::Work(w) => w.plain_text(),
+            Self::Approval(c) => lines(vec![
+                &c.context,
+                &c.title,
+                c.command.as_deref().unwrap_or(""),
+                c.reason.as_deref().unwrap_or(""),
+                c.state.outcome(),
+            ]),
+            Self::Question(c) => lines(
+                [c.header.as_deref(), c.why.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .chain(c.questions.iter().map(|q| q.prompt.as_ref()))
+                    .chain([c.state.outcome()])
+                    .collect(),
+            ),
+            Self::Plan(c) => lines(
+                [c.title.as_deref(), c.explanation.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .chain(c.steps.iter().map(|s| s.text.as_ref()))
+                    .collect(),
+            ),
+            Self::Custom { .. } => String::new(),
+        }
+    }
+
     pub fn kind(&self) -> EntryKind {
         match self {
             Self::User(_) => EntryKind::User,
@@ -159,6 +205,70 @@ pub enum Payload<'a> {
     Text(CowStr<'a>),
     /// Monospace text drawn as written, never parsed as JSON.
     Plain(CowStr<'a>),
+}
+
+impl Payload<'_> {
+    /// The payload as text.
+    pub fn plain_text(&self) -> String {
+        match self {
+            Self::Json(value) => serde_json::to_string_pretty(value).unwrap_or_default(),
+            Self::Text(text) | Self::Plain(text) => text.to_string(),
+        }
+    }
+}
+
+impl WorkItem<'_> {
+    /// All that the item holds as text, whether it is open or not.
+    pub fn plain_text(&self) -> String {
+        let details = self.details();
+        let title = match self.kind {
+            WorkKind::Reasoning | WorkKind::Command | WorkKind::FileChange
+                if !details.is_empty() =>
+            {
+                String::new()
+            }
+            // Often it is the arguments, or the first line of the result.
+            _ if details.iter().any(|d| d.contains(self.summary.trim())) => self.name.to_string(),
+            _ => format!("{} {}", self.name, self.summary),
+        };
+        let prompt = match self.kind {
+            WorkKind::Command if !self.summary.is_empty() => "$ ",
+            _ => "",
+        };
+        let text = [&[title], details.as_slice()].concat();
+        let text = text.iter().map(|p| p.trim()).filter(|p| !p.is_empty());
+        format!("{prompt}{}", text.collect::<Vec<_>>().join("\n"))
+    }
+
+    /// What is drawn of the item while it is open: its line, and what that opened.
+    pub fn painted_text(&self) -> String {
+        let first = |text: &str| {
+            text.lines()
+                .find(|l| !l.trim().is_empty())
+                .map(str::to_owned)
+        };
+        let summary = match (self.kind, self.summary.is_empty()) {
+            (WorkKind::Reasoning, true) => first(self.body.as_deref().unwrap_or("")),
+            _ => self.summary.lines().next().map(str::to_owned),
+        };
+        let line = format!("{}  {}", self.name, summary.unwrap_or_default());
+        [&[line], self.details().as_slice()].concat().join("\n")
+    }
+
+    /// The parts that the item opens to.
+    fn details(&self) -> Vec<String> {
+        let mut parts = Vec::new();
+        match self.kind {
+            WorkKind::Command => parts.push(self.summary.to_string()),
+            WorkKind::FileChange => parts.push(self.files.join("\n")),
+            _ => {}
+        }
+        parts.extend(self.arguments.as_ref().map(Payload::plain_text));
+        parts.extend(self.result.as_ref().map(Payload::plain_text));
+        parts.extend(self.body.as_deref().map(str::to_owned));
+        parts.retain(|p| !p.trim().is_empty());
+        parts
+    }
 }
 
 /// A file or image attached to a user message.

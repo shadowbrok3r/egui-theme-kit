@@ -41,11 +41,11 @@ pub use surface::{
 pub use transcript::{
     AgentLines, AgentMessage, ApprovalCard, AttachmentChip, BoardAction, BoardGroup, CONFIRM_NO,
     CONFIRM_YES, CardChoice, CardState, ChatEntry, ChatText, Delivery, DetailLevel, EntryKind,
-    Jump, LoadState, Notice, Payload, PlanCard, PlanStatus, PlanStep, Question, QuestionCard,
-    QuestionForm, QuestionItem, Run, SHORT_COMMAND, SHOW_COMMAND, Transcript, TranscriptOptions,
-    TranscriptResponse, TranscriptSource, TranscriptState, UserMessage, WaitingBoard, WorkItem,
-    WorkKind, WorkStats, WorkStatus, floating_cards, floating_cards_within, is_command_key,
-    plan_progress, runs, work_summary,
+    Found, Jump, LoadState, Notice, Payload, PlanCard, PlanStatus, PlanStep, Question,
+    QuestionCard, QuestionForm, QuestionItem, Run, SHORT_COMMAND, SHOW_COMMAND, Transcript,
+    TranscriptOptions, TranscriptResponse, TranscriptSource, TranscriptState, UserMessage,
+    WaitingBoard, WorkItem, WorkKind, WorkStats, WorkStatus, count_text, floating_cards,
+    floating_cards_within, is_command_key, plan_progress, runs, work_summary,
 };
 #[cfg(feature = "chat-json")]
 pub use transcript::{
